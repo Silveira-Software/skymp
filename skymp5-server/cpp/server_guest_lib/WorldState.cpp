@@ -717,11 +717,27 @@ bool WorldState::IsSrpNpcSuspending(uint32_t id) const
   return it != pImpl->suspendingNpcs.end() && it->second.generation != 0;
 }
 
-bool WorldState::SrpNpcHasInterest(const MpActor& actor) const
+std::vector<const MpActor*> WorldState::SrpNpcInterestObservers() const
 {
-  const auto region = ColdGridPos(actor.GetPos());
+  std::vector<const MpActor*> observers;
   for (const auto& [_, form] : forms) {
     const auto* player = form ? form->AsActor() : nullptr;
+    if (player && player->GetUserId() != Networking::InvalidUserId)
+      observers.push_back(player);
+  }
+  return observers;
+}
+
+bool WorldState::SrpNpcHasInterest(const MpActor& actor) const
+{
+  return SrpNpcHasInterest(actor, SrpNpcInterestObservers());
+}
+
+bool WorldState::SrpNpcHasInterest(
+  const MpActor& actor, const std::vector<const MpActor*>& observers) const
+{
+  const auto region = ColdGridPos(actor.GetPos());
+  for (const auto* player : observers) {
     if (!player || player == &actor ||
         player->GetUserId() == Networking::InvalidUserId ||
         player->GetCellOrWorld() != actor.GetCellOrWorld())
@@ -892,15 +908,26 @@ void WorldState::TickSrpNpcLiveUnload()
     ReleaseSrpNpcHost(id);
   const auto now = std::chrono::steady_clock::now();
   std::vector<uint32_t> candidates;
-  for (const auto& [id, form] : forms)
-    if (form && form->AsActor()) candidates.push_back(id);
+  // Observers are owned for the whole pass (same keepAlive rule as candidates)
+  // so a callback that erases a form can never leave a dangling pointer.
+  std::vector<std::shared_ptr<MpForm>> observerOwners;
+  std::vector<const MpActor*> observers;
+  for (const auto& [id, form] : forms) {
+    const auto* a = form ? form->AsActor() : nullptr;
+    if (!a) continue;
+    candidates.push_back(id);
+    if (a->GetUserId() != Networking::InvalidUserId) {
+      observerOwners.push_back(form);
+      observers.push_back(a);
+    }
+  }
   for (auto id : candidates) {
     const auto found = forms.find(id);
     if (found == forms.end() || !found->second->AsActor())
       continue;
     auto keepAlive = found->second;
     auto& actor = *keepAlive->AsActor();
-    if (!SrpNpcCanSuspend(actor) || SrpNpcHasInterest(actor)) {
+    if (!SrpNpcCanSuspend(actor) || SrpNpcHasInterest(actor, observers)) {
       if (pImpl->suspendingNpcs.erase(id))
         ++pImpl->cancelledUnloads;
       continue;
@@ -944,6 +971,9 @@ void WorldState::TickSrpNpcLiveUnload()
     }
     if (idx < refrByIdxUnreliable.size())
       refrByIdxUnreliable[idx] = nullptr;
+    // Never keep a dangling observer if an erased form was in the list.
+    observers.erase(std::remove(observers.begin(), observers.end(), &actor),
+                    observers.end());
     forms.erase(id);
     pImpl->suspendingNpcs.erase(id);
     pImpl->allFormsByModIndexCache[id >> 24].reset();

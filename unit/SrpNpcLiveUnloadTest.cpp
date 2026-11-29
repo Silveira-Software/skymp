@@ -262,3 +262,18 @@ TEST_CASE("R38.5 NPC region validation cannot reject legacy parked player images
   REQUIRE(w.InspectSrpNpcAdmission().at("total")==0);
   REQUIRE_FALSE(w.IsSrpNpcSuspending(npcId));
 }
+TEST_CASE("SRP 29/11 interest counts only connected observers near the NPC", "[srp-r385][espm]") {
+  // The unload pass lists connected actors once and tests each NPC against
+  // that list. Offline sheets and far players must not retain the NPC; a
+  // connected player in the 3x3 cold grid must cancel the unload.
+  auto& p=GetPartOne();auto& w=p.worldState;Configure(w);
+  w.LoadChangeForm(Image(w),p.CreateFormCallbacks());w.GetFormAt<MpActor>(npcId);
+  p.CreateActor(0xff001003,{8192,0,128},0,0x3c); // offline sheet beside it
+  DoConnect(p,0);p.CreateActor(0xff001001,{409600,0,128},0,0x3c);p.SetUserActor(0,0xff001001);
+  w.TickSrpNpcLiveUnload();REQUIRE(w.IsSrpNpcSuspending(npcId));
+  DoConnect(p,1);p.CreateActor(0xff001002,{8192,0,128},0,0x3c);p.SetUserActor(1,0xff001002);
+  w.TickSrpNpcLiveUnload();REQUIRE_FALSE(w.IsSrpNpcSuspending(npcId));
+  REQUIRE(w.LookupFormByIdNoLoad(npcId));
+  REQUIRE(w.InspectSrpNpcAdmission().at("cancelledUnloads")==1);
+  DoDisconnect(p,1);DoDisconnect(p,0);
+}
