@@ -17,7 +17,8 @@ public:
   bool ControlsPlugin(const std::string& plugin) const;
   void Reserve(uint32_t id, const std::string& reference,
                const std::string& base, const std::string& region, bool player,
-               const std::string& sourcePlugin = "");
+               const std::string& sourcePlugin = "",
+               const std::string& categoryOverride = "");
   bool Move(uint32_t id, const std::string& region);
   void Release(uint32_t id) { leases.erase(id); }
   void ResetLeases() { leases.clear(); }

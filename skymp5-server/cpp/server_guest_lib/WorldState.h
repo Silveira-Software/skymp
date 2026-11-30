@@ -107,6 +107,12 @@ public:
   bool FinalizeSrpNpcRetirement(uint32_t formId);
   void TickSrpNpcRetirements();
   void ConfigureSrpNpcLiveUnload(const nlohmann::json& config);
+  // SRP 30/11: explicit list of exterior original ACHRs the server loads even
+  // when the plugin keeps spawnInExterior=false (srpExteriorOriginalsV1).
+  void ConfigureSrpExteriorOriginals(const nlohmann::json& config);
+  bool IsSrpExteriorOriginal(uint32_t formId) const;
+  std::optional<float> SrpExteriorOriginalRespawnSeconds(uint32_t formId) const;
+  bool SrpNpcDeathToListeners() const;
   void TickSrpNpcLiveUnload();
   bool CanSrpNpcHost(const MpObjectReference& remote, const MpActor& host) const;
   bool IsSrpNpcSuspending(uint32_t formId) const;

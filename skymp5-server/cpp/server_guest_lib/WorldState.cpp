@@ -71,6 +71,11 @@ struct WorldState::Impl
   // SRP 30/11: optional pacing of the NPC passes (0 = every tick, as before).
   uint32_t npcTickIntervalMs = 0;
   std::chrono::steady_clock::time_point lastNpcTick{};
+  // SRP 30/11: srpExteriorOriginalsV1 (absent = disabled, behaviour unchanged).
+  bool exteriorOriginalsEnabled = false, npcDeathToListeners = false;
+  std::set<uint32_t> exteriorOriginalIds;
+  std::string exteriorOriginalCategory = "fauna";
+  float exteriorOriginalRespawnSeconds = 600.f;
   struct Suspension {
     std::chrono::steady_clock::time_point since;
     uint64_t generation = 0;
@@ -211,7 +216,9 @@ void WorldState::AddForm(std::unique_ptr<MpForm> form, uint32_t formId,
       formId, FormDesc::FromFormId(formId, espmFiles).ToString(),
       FormDesc::FromFormId(actor->GetBaseId(), espmFiles).ToString(),
       SrpNpcRegion(location, pos), player,
-      SrpNpcSource(formId, actor->GetBaseId()));
+      SrpNpcSource(formId, actor->GetBaseId()),
+      IsSrpExteriorOriginal(formId) ? pImpl->exteriorOriginalCategory
+                                    : std::string());
   }
   struct AdmissionState
   {
@@ -382,6 +389,9 @@ nlohmann::json WorldState::InspectSrpNpcAdmission() const
   result["npcIndexQuarantineVersion"] = 1;
   result["quarantinedNetworkIndices"] = pImpl->retiredNetworkIndices.size();
   result["networkSessions"] = pImpl->networkSessions.size();
+  result["exteriorOriginalsEnabled"] = pImpl->exteriorOriginalsEnabled;
+  result["exteriorOriginalsListed"] = pImpl->exteriorOriginalIds.size();
+  result["npcDeathToListeners"] = pImpl->npcDeathToListeners;
   return result;
 }
 bool WorldState::IsSrpOriginalControlled(uint32_t formId)
@@ -721,6 +731,87 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
     hasInterval ? uint32_t(config.at("tickIntervalMs").get<uint64_t>()) : 0;
 }
 
+void WorldState::ConfigureSrpExteriorOriginals(const nlohmann::json& config)
+{
+  if (!forms.empty())
+    throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_CONFIG_BEFORE_LOAD_REQUIRED");
+  // Closed schema: every key is required, nothing else is accepted.
+  const auto fail = [] {
+    throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_CONFIG_INVALID");
+  };
+  if (!config.is_object() || config.size() != 6 ||
+      config.value("schemaVersion", 0) != 1 || !config.contains("enabled") ||
+      !config.at("enabled").is_boolean() || !config.contains("category") ||
+      !config.at("category").is_string() ||
+      !config.contains("respawnSeconds") ||
+      !config.at("respawnSeconds").is_number_integer() ||
+      !config.contains("deathToListeners") ||
+      !config.at("deathToListeners").is_boolean() ||
+      !config.contains("references") || !config.at("references").is_array())
+    fail();
+  const auto category = config.at("category").get<std::string>();
+  const auto respawn = config.at("respawnSeconds").get<int64_t>();
+  const auto& references = config.at("references");
+  if ((category != "fauna" && category != "other") || respawn < 5 ||
+      respawn > 86400 || references.size() > 5000)
+    fail();
+  const bool enabled = config.at("enabled").get<bool>();
+  if (enabled && !pImpl->npcAdmission.Enabled())
+    throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_ADMISSION_REQUIRED");
+  std::set<uint32_t> ids;
+  auto& browser = GetEspm().GetBrowser();
+  for (const auto& value : references) {
+    if (!value.is_string())
+      fail();
+    const auto text = value.get<std::string>();
+    const auto colon = text.find(':');
+    if (colon == std::string::npos || colon == 0 || colon > 6 ||
+        !std::all_of(text.begin(), text.begin() + colon,
+                     [](unsigned char c) { return std::isxdigit(c); }))
+      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_DESCRIPTOR_INVALID");
+    const auto plugin = text.substr(colon + 1);
+    if (!HasEspmFile(plugin))
+      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_PLUGIN_NOT_LOADED");
+    if (pImpl->npcAdmission.ControlsPlugin(plugin))
+      throw std::runtime_error(
+        "SRP_EXTERIOR_ORIGINALS_PLUGIN_IS_ADMISSION_SOURCE");
+    const auto id = FormDesc::FromString(text).ToFormId(espmFiles);
+    const auto record = browser.LookupById(id);
+    if (id >= 0xff000000 || !record.rec || record.rec->GetType() != "ACHR")
+      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_ACHR_REQUIRED");
+    const auto location =
+      browser.LookupById(record.ToGlobalId(espm::GetWorldOrCell(browser, record.rec)));
+    if (!location.rec || location.rec->GetType() != "WRLD")
+      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_EXTERIOR_REQUIRED");
+    if (!ids.insert(id).second)
+      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_DUPLICATE");
+  }
+  pImpl->exteriorOriginalsEnabled = enabled;
+  pImpl->npcDeathToListeners = enabled && config.at("deathToListeners").get<bool>();
+  pImpl->exteriorOriginalIds = enabled ? std::move(ids) : std::set<uint32_t>();
+  pImpl->exteriorOriginalCategory = category;
+  pImpl->exteriorOriginalRespawnSeconds = float(respawn);
+}
+
+bool WorldState::IsSrpExteriorOriginal(uint32_t formId) const
+{
+  return pImpl->exteriorOriginalsEnabled && formId < 0xff000000 &&
+    pImpl->exteriorOriginalIds.count(formId);
+}
+
+std::optional<float> WorldState::SrpExteriorOriginalRespawnSeconds(
+  uint32_t formId) const
+{
+  if (!IsSrpExteriorOriginal(formId))
+    return std::nullopt;
+  return pImpl->exteriorOriginalRespawnSeconds;
+}
+
+bool WorldState::SrpNpcDeathToListeners() const
+{
+  return pImpl->npcDeathToListeners;
+}
+
 bool WorldState::IsSrpNpcSuspending(uint32_t id) const
 {
   auto it = pImpl->suspendingNpcs.find(id);
@@ -832,6 +923,16 @@ bool WorldState::SrpNpcCanSuspend(const MpActor& actor)
         (f.at("srpSpawnSource") != "FAUNA" &&
          f.at("srpSpawnSource") != "HUNTING_NATIVE"))
       return false;
+  } else if (IsSrpExteriorOriginal(id)) {
+    // SRP 30/11: the explicit exterior list is the review. The server runs no
+    // quest/Papyrus for these refs (exterior VM is Sweet-only), so alive,
+    // enabled and unhosted is enough; activation links are still honoured.
+    if (activationChildsByActivationParent.count(id))
+      return false;
+    for (const auto& [_, children] : activationChildsByActivationParent)
+      if (children.count(id))
+        return false;
+    return true;
   } else {
     // Only explicitly approved source references with a real durable identity
     // enter original unload. Vanilla quest actors never become eligible just
@@ -1635,7 +1736,8 @@ bool WorldState::AttachEspmRecord(const espm::CombineBrowser& br,
     }
 
     if ((!spawnInInterior || !isInterior) &&
-        (!spawnInExterior || !isExterior)) {
+        (!spawnInExterior || !isExterior) &&
+        !(isExterior && IsSrpExteriorOriginal(formId))) {
       spdlog::trace(
         "Unable to spawn npc because of "
         "rules applied in server settings: spawnInInterior={}, "
