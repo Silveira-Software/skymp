@@ -324,6 +324,11 @@ public:
 private:
   bool ReleaseSrpNpcIndex(uint32_t idx);
   bool SrpNpcHasInterest(const MpActor& actor) const;
+  // SRP 29/11: connected actors only. Built once per unload tick so interest
+  // costs NPCs x players instead of NPCs x every loaded form.
+  std::vector<const MpActor*> SrpNpcInterestObservers() const;
+  bool SrpNpcHasInterest(const MpActor& actor,
+                         const std::vector<const MpActor*>& observers) const;
   bool SrpNpcCanSuspend(const MpActor& actor);
   void ReleaseSrpNpcHost(uint32_t formId);
   std::string SrpNpcRegion(const FormDesc& location,const NiPoint3& pos) const;

@@ -262,3 +262,46 @@ TEST_CASE("R38.5 NPC region validation cannot reject legacy parked player images
   REQUIRE(w.InspectSrpNpcAdmission().at("total")==0);
   REQUIRE_FALSE(w.IsSrpNpcSuspending(npcId));
 }
+TEST_CASE("SRP 29/11 interest counts only connected observers near the NPC", "[srp-r385][espm]") {
+  // The unload pass lists connected actors once and tests each NPC against
+  // that list. Offline sheets and far players must not retain the NPC; a
+  // connected player in the 3x3 cold grid must cancel the unload.
+  auto& p=GetPartOne();auto& w=p.worldState;Configure(w);
+  w.LoadChangeForm(Image(w),p.CreateFormCallbacks());w.GetFormAt<MpActor>(npcId);
+  p.CreateActor(0xff001003,{8192,0,128},0,0x3c); // offline sheet beside it
+  DoConnect(p,0);p.CreateActor(0xff001001,{409600,0,128},0,0x3c);p.SetUserActor(0,0xff001001);
+  w.TickSrpNpcLiveUnload();REQUIRE(w.IsSrpNpcSuspending(npcId));
+  DoConnect(p,1);p.CreateActor(0xff001002,{8192,0,128},0,0x3c);p.SetUserActor(1,0xff001002);
+  w.TickSrpNpcLiveUnload();REQUIRE_FALSE(w.IsSrpNpcSuspending(npcId));
+  REQUIRE(w.LookupFormByIdNoLoad(npcId));
+  REQUIRE(w.InspectSrpNpcAdmission().at("cancelledUnloads")==1);
+  DoDisconnect(p,1);DoDisconnect(p,0);
+}
+TEST_CASE("SRP 30/11 tickIntervalMs paces the NPC passes in Tick only", "[srp-r385][espm]") {
+  auto& p=GetPartOne();auto& w=p.worldState;
+  w.ConfigureSrpNpcAdmission({{"schemaVersion",1},{"enabled",true},
+    {"limits",{{"total",3},{"fauna",2},{"other",2},{"perRegion",2}}},
+    {"sources",nlohmann::json::array()},{"faunaBases",{"829b3:Skyrim.esm"}}});
+  w.ConfigureSrpNpcLiveUnload({{"schemaVersion",1},{"enabled",true},
+    {"graceMs",uint32_t(0)},{"maxNpcsPerHost",uint32_t(1)},{"tickIntervalMs",uint32_t(2000)}});
+  w.npcEnabled=false;
+  w.LoadChangeForm(Image(w),p.CreateFormCallbacks());w.GetFormAt<MpActor>(npcId);
+  w.Tick();REQUIRE(w.IsSrpNpcSuspending(npcId)); // first Tick always runs the passes
+  DoConnect(p,0);p.CreateActor(0xff001001,{8192,0,128},0,0x3c);p.SetUserActor(0,0xff001001);
+  w.Tick();REQUIRE(w.IsSrpNpcSuspending(npcId)); // paced: interest not seen yet
+  w.TickSrpNpcLiveUnload();REQUIRE_FALSE(w.IsSrpNpcSuspending(npcId)); // direct call unpaced
+  DoDisconnect(p,0);
+}
+TEST_CASE("SRP 30/11 tickIntervalMs is the only optional unload key", "[srp-r385][espm]") {
+  auto& w=GetPartOne().worldState;
+  w.ConfigureSrpNpcAdmission({{"schemaVersion",1},{"enabled",true},
+    {"limits",{{"total",3},{"fauna",2},{"other",2},{"perRegion",2}}},
+    {"sources",nlohmann::json::array()},{"faunaBases",{"829b3:Skyrim.esm"}}});
+  nlohmann::json c={{"schemaVersion",1},{"enabled",true},{"graceMs",uint32_t(0)},{"maxNpcsPerHost",uint32_t(1)}};
+  REQUIRE_NOTHROW(w.ConfigureSrpNpcLiveUnload(c));
+  auto ok=c;ok["tickIntervalMs"]=uint32_t(250);REQUIRE_NOTHROW(w.ConfigureSrpNpcLiveUnload(ok));
+  auto big=c;big["tickIntervalMs"]=uint32_t(2001);REQUIRE_THROWS(w.ConfigureSrpNpcLiveUnload(big));
+  auto neg=c;neg["tickIntervalMs"]=-1;REQUIRE_THROWS(w.ConfigureSrpNpcLiveUnload(neg));
+  auto typo=c;typo["tickIntervalMS"]=uint32_t(250);REQUIRE_THROWS(w.ConfigureSrpNpcLiveUnload(typo));
+  w.npcEnabled=false;
+}

@@ -71,6 +71,9 @@ struct WorldState::Impl
   std::unordered_map<uint32_t, CreatureBalance> creatureBalance;
   bool liveUnloadEnabled = false;
   uint32_t liveUnloadGraceMs = 30000, maxNpcsPerHost = 64;
+  // SRP 30/11: optional pacing of the NPC passes (0 = every tick, as before).
+  uint32_t npcTickIntervalMs = 0;
+  std::chrono::steady_clock::time_point lastNpcTick{};
   struct Suspension {
     std::chrono::steady_clock::time_point since;
     uint64_t generation = 0;
@@ -897,7 +900,12 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
 {
   if (!forms.empty())
     throw std::runtime_error("SRP_NPC_UNLOAD_CONFIG_BEFORE_LOAD_REQUIRED");
-  if (!config.is_object() || config.size() != 4 ||
+  // tickIntervalMs is the only optional key (SRP 30/11); anything else is
+  // still rejected so a typo cannot silently change unload behaviour.
+  const bool hasInterval = config.is_object() && config.contains("tickIntervalMs");
+  if (!config.is_object() || config.size() != (hasInterval ? 5u : 4u) ||
+      (hasInterval && (!config.at("tickIntervalMs").is_number_unsigned() ||
+                       config.at("tickIntervalMs").get<uint64_t>() > 2000)) ||
       config.value("schemaVersion", 0) != 1 ||
       !config.contains("enabled") || !config.at("enabled").is_boolean() ||
       !config.contains("graceMs") || !config.at("graceMs").is_number_unsigned() ||
@@ -912,6 +920,8 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
   pImpl->liveUnloadEnabled = config.at("enabled").get<bool>();
   pImpl->liveUnloadGraceMs = uint32_t(grace);
   pImpl->maxNpcsPerHost = uint32_t(cap);
+  pImpl->npcTickIntervalMs =
+    hasInterval ? uint32_t(config.at("tickIntervalMs").get<uint64_t>()) : 0;
 }
 
 bool WorldState::IsSrpNpcSuspending(uint32_t id) const
@@ -920,11 +930,27 @@ bool WorldState::IsSrpNpcSuspending(uint32_t id) const
   return it != pImpl->suspendingNpcs.end() && it->second.generation != 0;
 }
 
-bool WorldState::SrpNpcHasInterest(const MpActor& actor) const
+std::vector<const MpActor*> WorldState::SrpNpcInterestObservers() const
 {
-  const auto region = ColdGridPos(actor.GetPos());
+  std::vector<const MpActor*> observers;
   for (const auto& [_, form] : forms) {
     const auto* player = form ? form->AsActor() : nullptr;
+    if (player && player->GetUserId() != Networking::InvalidUserId)
+      observers.push_back(player);
+  }
+  return observers;
+}
+
+bool WorldState::SrpNpcHasInterest(const MpActor& actor) const
+{
+  return SrpNpcHasInterest(actor, SrpNpcInterestObservers());
+}
+
+bool WorldState::SrpNpcHasInterest(
+  const MpActor& actor, const std::vector<const MpActor*>& observers) const
+{
+  const auto region = ColdGridPos(actor.GetPos());
+  for (const auto* player : observers) {
     if (!player || player == &actor ||
         player->GetUserId() == Networking::InvalidUserId ||
         player->GetCellOrWorld() != actor.GetCellOrWorld())
@@ -1098,15 +1124,26 @@ void WorldState::TickSrpNpcLiveUnload()
     ReleaseSrpNpcHost(id);
   const auto now = std::chrono::steady_clock::now();
   std::vector<uint32_t> candidates;
-  for (const auto& [id, form] : forms)
-    if (form && form->AsActor()) candidates.push_back(id);
+  // Observers are owned for the whole pass (same keepAlive rule as candidates)
+  // so a callback that erases a form can never leave a dangling pointer.
+  std::vector<std::shared_ptr<MpForm>> observerOwners;
+  std::vector<const MpActor*> observers;
+  for (const auto& [id, form] : forms) {
+    const auto* a = form ? form->AsActor() : nullptr;
+    if (!a) continue;
+    candidates.push_back(id);
+    if (a->GetUserId() != Networking::InvalidUserId) {
+      observerOwners.push_back(form);
+      observers.push_back(a);
+    }
+  }
   for (auto id : candidates) {
     const auto found = forms.find(id);
     if (found == forms.end() || !found->second->AsActor())
       continue;
     auto keepAlive = found->second;
     auto& actor = *keepAlive->AsActor();
-    if (!SrpNpcCanSuspend(actor) || SrpNpcHasInterest(actor)) {
+    if (!SrpNpcCanSuspend(actor) || SrpNpcHasInterest(actor, observers)) {
       if (pImpl->suspendingNpcs.erase(id))
         ++pImpl->cancelledUnloads;
       continue;
@@ -1150,6 +1187,9 @@ void WorldState::TickSrpNpcLiveUnload()
     }
     if (idx < refrByIdxUnreliable.size())
       refrByIdxUnreliable[idx] = nullptr;
+    // Never keep a dangling observer if an erased form was in the list.
+    observers.erase(std::remove(observers.begin(), observers.end(), &actor),
+                    observers.end());
     forms.erase(id);
     pImpl->suspendingNpcs.erase(id);
     pImpl->allFormsByModIndexCache[id >> 24].reset();
@@ -1181,8 +1221,17 @@ void WorldState::Tick()
   const auto now = std::chrono::system_clock::now();
   TickSaveStorage(now);
   TickTimers(now);
-  TickSrpNpcRetirements();
-  TickSrpNpcLiveUnload();
+  // Both passes walk every loaded form. On PUBLIC (30/11) they kept the main
+  // thread busy every tick; with tickIntervalMs they run at most that often.
+  // Grace (30 s) and host-lease expiry tolerate the extra delay.
+  const auto steadyNow = std::chrono::steady_clock::now();
+  if (!pImpl->npcTickIntervalMs ||
+      steadyNow - pImpl->lastNpcTick >=
+        std::chrono::milliseconds(pImpl->npcTickIntervalMs)) {
+    pImpl->lastNpcTick = steadyNow;
+    TickSrpNpcRetirements();
+    TickSrpNpcLiveUnload();
+  }
 }
 
 bool WorldState::IsFormLoadingInProgress() const
