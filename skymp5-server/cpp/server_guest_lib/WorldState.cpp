@@ -68,6 +68,9 @@ struct WorldState::Impl
   SrpNpcAdmission npcAdmission;
   bool liveUnloadEnabled = false;
   uint32_t liveUnloadGraceMs = 30000, maxNpcsPerHost = 64;
+  // SRP 30/11: optional pacing of the NPC passes (0 = every tick, as before).
+  uint32_t npcTickIntervalMs = 0;
+  std::chrono::steady_clock::time_point lastNpcTick{};
   struct Suspension {
     std::chrono::steady_clock::time_point since;
     uint64_t generation = 0;
@@ -694,7 +697,12 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
 {
   if (!forms.empty())
     throw std::runtime_error("SRP_NPC_UNLOAD_CONFIG_BEFORE_LOAD_REQUIRED");
-  if (!config.is_object() || config.size() != 4 ||
+  // tickIntervalMs is the only optional key (SRP 30/11); anything else is
+  // still rejected so a typo cannot silently change unload behaviour.
+  const bool hasInterval = config.is_object() && config.contains("tickIntervalMs");
+  if (!config.is_object() || config.size() != (hasInterval ? 5u : 4u) ||
+      (hasInterval && (!config.at("tickIntervalMs").is_number_unsigned() ||
+                       config.at("tickIntervalMs").get<uint64_t>() > 2000)) ||
       config.value("schemaVersion", 0) != 1 ||
       !config.contains("enabled") || !config.at("enabled").is_boolean() ||
       !config.contains("graceMs") || !config.at("graceMs").is_number_unsigned() ||
@@ -709,6 +717,8 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
   pImpl->liveUnloadEnabled = config.at("enabled").get<bool>();
   pImpl->liveUnloadGraceMs = uint32_t(grace);
   pImpl->maxNpcsPerHost = uint32_t(cap);
+  pImpl->npcTickIntervalMs =
+    hasInterval ? uint32_t(config.at("tickIntervalMs").get<uint64_t>()) : 0;
 }
 
 bool WorldState::IsSrpNpcSuspending(uint32_t id) const
@@ -1005,8 +1015,17 @@ void WorldState::Tick()
   const auto now = std::chrono::system_clock::now();
   TickSaveStorage(now);
   TickTimers(now);
-  TickSrpNpcRetirements();
-  TickSrpNpcLiveUnload();
+  // Both passes walk every loaded form. On PUBLIC (30/11) they kept the main
+  // thread busy every tick; with tickIntervalMs they run at most that often.
+  // Grace (30 s) and host-lease expiry tolerate the extra delay.
+  const auto steadyNow = std::chrono::steady_clock::now();
+  if (!pImpl->npcTickIntervalMs ||
+      steadyNow - pImpl->lastNpcTick >=
+        std::chrono::milliseconds(pImpl->npcTickIntervalMs)) {
+    pImpl->lastNpcTick = steadyNow;
+    TickSrpNpcRetirements();
+    TickSrpNpcLiveUnload();
+  }
 }
 
 bool WorldState::IsFormLoadingInProgress() const
