@@ -98,9 +98,10 @@ TEST_CASE("SRP 30/11 exterior list configuration is closed and fail-fast",
     with("respawnSeconds", nlohmann::json::parse("600"))));
   REQUIRE_THROWS_WITH(w.ConfigureSrpExteriorOriginals(with("schemaVersion", 2)),
                       "SRP_EXTERIOR_ORIGINALS_CONFIG_INVALID");
-  REQUIRE_THROWS_WITH(
-    w.ConfigureSrpExteriorOriginals(Exterior({ "9cbc9:Skyrim.esm" })),
-    "SRP_EXTERIOR_ORIGINALS_EXTERIOR_REQUIRED");
+  // SRP 01/12 (E2): interior refs are accepted.
+  REQUIRE_NOTHROW(
+    w.ConfigureSrpExteriorOriginals(Exterior({ "9cbc9:Skyrim.esm" })));
+  REQUIRE(w.IsSrpExteriorOriginal(interior));
   REQUIRE_THROWS_WITH(
     w.ConfigureSrpExteriorOriginals(Exterior({ "829b3:Skyrim.esm" })),
     "SRP_EXTERIOR_ORIGINALS_ACHR_REQUIRED");
@@ -178,6 +179,38 @@ TEST_CASE("SRP 30/11 only listed exterior originals load, in the list bucket",
     REQUIRE(w.InspectSrpNpcAdmission().at("fauna") == 1);
     REQUIRE(w.InspectSrpNpcAdmission().at("other") == 1);
   }
+}
+
+TEST_CASE("SRP 01/12 listed interior original moves to the list bucket and "
+          "unloads when the cell is empty",
+          "[srp-r386][espm]")
+{
+  constexpr uint32_t sameCell = 0x9cbd3; // same interior cell, not listed
+  auto& w = GetPartOne().worldState;
+  w.ConfigureSrpNpcAdmission(Admission());
+  w.ConfigureSrpNpcLiveUnload({ { "schemaVersion", 1 },
+                                { "enabled", true },
+                                { "graceMs", uint32_t(0) },
+                                { "maxNpcsPerHost", uint32_t(4) } });
+  w.ConfigureSrpExteriorOriginals(Exterior({ "9cbc9:Skyrim.esm" }));
+  Storage(w);
+  Rules(w);
+  w.GetFormAt<MpActor>(interior);
+  w.GetFormAt<MpActor>(sameCell);
+  // The whole cell chunk loads; only the listed ref goes to the list bucket.
+  REQUIRE(w.InspectSrpNpcAdmission().at("fauna") == 1);
+  const auto other = w.InspectSrpNpcAdmission().at("other").get<int>();
+  REQUIRE(other >= 1);
+  for (int i = 0; i < 2200 && w.LookupFormByIdNoLoad(interior); ++i) {
+    w.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  REQUIRE_FALSE(w.LookupFormByIdNoLoad(interior));
+  REQUIRE(w.LookupFormByIdNoLoad(sameCell)); // unlisted original stays
+  REQUIRE(w.InspectSrpNpcAdmission().at("fauna") == 0);
+  REQUIRE(w.InspectSrpNpcAdmission().at("other") == other);
+  REQUIRE(w.GetFormAt<MpActor>(interior).GetFormId() == interior); // reloads
+  w.npcEnabled = false;
 }
 
 TEST_CASE("SRP 30/11 listed exterior original unloads alone and reloads",

@@ -753,7 +753,7 @@ void WorldState::ConfigureSrpExteriorOriginals(const nlohmann::json& config)
   const auto respawn = config.at("respawnSeconds").get<int64_t>();
   const auto& references = config.at("references");
   if ((category != "fauna" && category != "other") || respawn < 5 ||
-      respawn > 86400 || references.size() > 5000)
+      respawn > 86400 || references.size() > 20000)
     fail();
   const bool enabled = config.at("enabled").get<bool>();
   if (enabled && !pImpl->npcAdmission.Enabled())
@@ -781,8 +781,12 @@ void WorldState::ConfigureSrpExteriorOriginals(const nlohmann::json& config)
       throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_ACHR_REQUIRED");
     const auto location =
       browser.LookupById(record.ToGlobalId(espm::GetWorldOrCell(browser, record.rec)));
-    if (!location.rec || location.rec->GetType() != "WRLD")
-      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_EXTERIOR_REQUIRED");
+    // SRP 01/12 (E2): interior refs are accepted too. They still load only by
+    // the plugin's spawnInInterior rule; the list gives them the bucket,
+    // unload when the cell is empty and the configured respawn.
+    if (!location.rec ||
+        (location.rec->GetType() != "WRLD" && location.rec->GetType() != "CELL"))
+      throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_LOCATION_INVALID");
     if (!ids.insert(id).second)
       throw std::runtime_error("SRP_EXTERIOR_ORIGINALS_DUPLICATE");
   }
