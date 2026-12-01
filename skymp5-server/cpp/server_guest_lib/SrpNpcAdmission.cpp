@@ -97,7 +97,8 @@ bool SrpNpcAdmission::ControlsPlugin(const std::string& plugin) const
 void SrpNpcAdmission::Reserve(uint32_t id, const std::string& reference,
                               const std::string& base,
                               const std::string& region, bool player,
-                              const std::string& sourcePlugin)
+                              const std::string& sourcePlugin,
+                              const std::string& categoryOverride)
 {
   if (!enabled || player)
     return;
@@ -109,7 +110,15 @@ void SrpNpcAdmission::Reserve(uint32_t id, const std::string& reference,
                                : Canonical(sourcePlugin));
   if (source != sources.end() && !source->second.references.count(r))
     throw std::runtime_error("SRP_NPC_ADMISSION_REFERENCE_NOT_APPROVED");
-  const auto category = source != sources.end() ? source->second.category
+  // SRP 30/11: an exterior original admitted by the explicit list carries its
+  // own bucket. It never coexists with a plugin source (rejected at config).
+  if (!categoryOverride.empty() && categoryOverride != "fauna" &&
+      categoryOverride != "other")
+    throw std::runtime_error("SRP_NPC_ADMISSION_CATEGORY_INVALID");
+  if (!categoryOverride.empty() && source != sources.end())
+    throw std::runtime_error("SRP_NPC_ADMISSION_AMBIGUOUS_SOURCE_REQUIRES_REVIEW");
+  const auto category = !categoryOverride.empty() ? categoryOverride
+    : source != sources.end() ? source->second.category
     : faunaBases.count(Canonical(base))         ? "fauna"
                                                 : "other";
   uint32_t count = 0, zone = 0;

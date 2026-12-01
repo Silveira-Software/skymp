@@ -729,7 +729,11 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
   // We do the same in PartOne::SetUserActor for player characters
   const bool admittedNpc = !IsCreatedAsPlayer() && GetProfileId() < 0 &&
     GetParent() && GetParent()->InspectSrpNpcAdmission().value("enabled", false);
-  if (IsDead() && !IsRespawning() && !admittedNpc) {
+  // SRP 30/11: a listed exterior original saved dead still respawns (with its
+  // configured delay); otherwise its corpse would pin an admission slot.
+  const bool listedExterior =
+    GetParent() && GetParent()->IsSrpExteriorOriginal(GetFormId());
+  if (IsDead() && !IsRespawning() && (!admittedNpc || listedExterior)) {
     spdlog::info("MpActor::ApplyChangeForm {:x} - respawning dead actor",
                  GetFormId());
     RespawnWithDelay();
@@ -1127,7 +1131,20 @@ void MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
   auto position = GetSpawnPoint();
 
   auto respawnMsg = GetDeathStateMsg(position, isDead, shouldTeleport);
-  GetActorToSendTo().SendToUser(respawnMsg, true);
+  auto& primary = GetActorToSendTo();
+  primary.SendToUser(respawnMsg, true);
+  // SRP 30/11 (deathToListeners): an NPC's death/respawn used to reach only
+  // its hoster; every other connected listener now gets the same message.
+  if (GetUserId() == Networking::InvalidUserId && GetParent() &&
+      GetParent()->SrpNpcDeathToListeners()) {
+    for (auto* listener : GetListeners()) {
+      auto* actor = listener ? listener->AsActor() : nullptr;
+      if (!actor || actor == &primary || actor == this ||
+          actor->GetUserId() == Networking::InvalidUserId)
+        continue;
+      actor->SendToUser(respawnMsg, true);
+    }
+  }
 
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.isDead = isDead;
@@ -1513,6 +1530,12 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
   uint32_t formId = GetFormId();
   if (auto worldState = GetParent()) {
     float respawnTime = GetRespawnTime();
+    // SRP 30/11: listed exterior originals use the configured delay and come
+    // back at their editor position (GetSpawnPoint) for every listener.
+    if (auto listed = worldState->SrpExteriorOriginalRespawnSeconds(formId)) {
+      respawnTime = *listed;
+      shouldTeleport = true;
+    }
     auto time = Viet::TimeUtils::To<std::chrono::milliseconds>(respawnTime);
     worldState->SetTimer(time).Then([worldState, this, formId, shouldTeleport,
                                      respawnTimerIndex,
