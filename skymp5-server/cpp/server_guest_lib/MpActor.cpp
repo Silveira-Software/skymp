@@ -1,6 +1,7 @@
 #include "MpActor.h"
 #include "SrpActorStats.h"
 #include "SrpActorModifiers.h"
+#include "SrpCombatBalance.h"
 #include "SrpOriginalLifecycle.h"
 #include "SrpOriginalStats.h"
 #include "ActiveMagicEffectsMap.h"
@@ -1754,9 +1755,26 @@ void MpActor::DamageActorValue(espm::ActorValue av, float value)
 BaseActorValues MpActor::GetBaseValues() const
 {
   if (!GetParent() || !GetParent()->HasEspm()) return {};
-  if (const auto original = SrpOriginalStats::Read(*this)) return *original;
-  return GetBaseActorValues(GetParent(), GetBaseId(), GetRaceId(),
-                            ChangeForm().templateChain);
+  const auto* balance = GetParent()->GetSrpCombatBalance();
+  if (const auto original = SrpOriginalStats::Read(*this)) {
+    // SRP E2: originals keep their frozen snapshot unless the table is chosen.
+    auto values = *original;
+    if (balance && balance->originalHealthFromTable)
+      if (const auto* entry = balance->TableEntry(*this))
+        values.health = entry->health;
+    return values;
+  }
+  auto base = GetBaseActorValues(GetParent(), GetBaseId(), GetRaceId(),
+                                 ChangeForm().templateChain);
+  if (balance) {
+    // SRP E2: server creatures take the porte-table health; players gain
+    // health per level. Health is persisted as a percentage of this maximum.
+    if (const auto* creature = balance->ServerCreature(*this))
+      base.health = creature->health;
+    else
+      base.health += balance->PlayerHealthBonus(*this);
+  }
+  return base;
 }
 
 nlohmann::json MpActor::ApplySrpOriginalStats()

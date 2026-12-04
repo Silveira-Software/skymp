@@ -32,6 +32,7 @@
 #endif
 
 class MpActor;
+struct SrpCombatBalance;
 class FormCallbacks;
 class MpChangeForm;
 namespace Viet {
@@ -110,6 +111,13 @@ public:
   // SRP 30/11: explicit list of exterior original ACHRs the server loads even
   // when the plugin keeps spawnInExterior=false (srpExteriorOriginalsV1).
   void ConfigureSrpExteriorOriginals(const nlohmann::json& config);
+  // SRP E2 (04/12): srpCombatBalanceV1. Null = old combat formulas unchanged.
+  void ConfigureSrpCombatBalance(const nlohmann::json& config);
+  const SrpCombatBalance* GetSrpCombatBalance() const noexcept
+  {
+    return srpCombatBalance.get();
+  }
+  std::shared_ptr<const SrpCombatBalance> srpCombatBalance;
   bool IsSrpExteriorOriginal(uint32_t formId) const;
   std::optional<float> SrpExteriorOriginalRespawnSeconds(uint32_t formId) const;
   bool SrpNpcDeathToListeners() const;
