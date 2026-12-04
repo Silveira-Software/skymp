@@ -1,4 +1,5 @@
 #include "ActionListener.h"
+#include "SrpCombatBalance.h"
 #include "SrpOriginalLifecycle.h"
 #include "gamemode_events/SrpOriginalImpactRequestEvent.h"
 #include <sodium.h>
@@ -689,6 +690,11 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     return;
   }
 
+  // SRP 04/12: ator guiado pelo servidor nunca tem host de cliente.
+  if (partOne.worldState.srpServerDriven.count(remoteId)) {
+    return;
+  }
+
   // Cold NPCs cannot be materialized by a remote host request. Preserve the
   // original lazy-loading behavior for non-actor objects used by other systems.
   auto remoteForm = partOne.worldState.LookupFormByIdNoLoad(remoteId);
@@ -1139,9 +1145,15 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
       // Fire dispatches synchronously into the gamemode; nothing below touches
       // server state, so a reentrant Begin/Apply from the JS handler cannot
       // observe a half-applied OnHit. The legacy pipeline stays blocked.
+      const std::string requestId = std::string("hit-") + hex;
+      // SRP E2: the synchronous Begin may record this packet's power/sneak
+      // bits (srpCombatBalanceV1.originals.powerSneak); dropped right after.
+      SrpOriginalImpact::StashAttackFlags(
+        requestId, { hitData.isPowerAttack, hitData.isSneakAttack });
       SrpOriginalImpactRequestEvent event(rawMsgData.userId, hitData.target,
-                                          std::string("hit-") + hex);
+                                          requestId);
       event.Fire(&partOne.worldState);
+      SrpOriginalImpact::ForgetAttackFlags(requestId);
     }
     return;
   }
@@ -1344,6 +1356,23 @@ void ActionListener::OnSpellHit(MpActor* aggressor,
   float damage =
     partOne.CalculateDamage(*aggressor, *targetActorPtr, spellCastData);
   damage = damage <= 0.f ? 0.f : damage;
+
+  // SRP E2: a concentration spell's magnitude is per second. Each reported
+  // hit pays only the time since the previous hit of the same stream.
+  if (const auto* balance = partOne.worldState.GetSrpCombatBalance();
+      balance && balance->spellConcentrationPulse && damage > 0.f) {
+    const auto spellLookup =
+      partOne.worldState.GetEspm().GetBrowser().LookupById(hitData.source);
+    if (spellLookup.rec && spellLookup.rec->GetType() == espm::SPEL::kType) {
+      const auto spellData =
+        espm::GetData<espm::SPEL>(hitData.source, &partOne.worldState);
+      if (spellData.spellItem &&
+          spellData.spellItem->castType == espm::SPEL::CastType::Concentration)
+        damage *= balance->ConcentrationPulse(
+          aggressor->GetFormId(), targetActorPtr->GetFormId(), hitData.source,
+          SrpCombatBalance::Clock::now());
+    }
+  }
 
   targetActorValues.healthPercentage = CalculateCurrentHealthPercentage(
     *targetActorPtr, damage, targetActorValues.healthPercentage, nullptr);

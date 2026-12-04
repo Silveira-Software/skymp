@@ -4,6 +4,7 @@
 #include "MpActor.h"
 #include "SrpActorStats.h"
 #include "SrpActorModifiers.h"
+#include "SrpCombatBalance.h"
 #include "SpellCastData.h"
 #include "WorldState.h"
 #include "libespm/espm.h"
@@ -144,14 +145,23 @@ float TES5DamageFormulaImpl::CalcArmorDamagePenalty() const
 
 float TES5DamageFormulaImpl::CalculateDamage() const
 {
-  const float incomingDamage = DetermineDamageFromSource(hitData.source);
+  // SRP E2: with srpCombatBalanceV1 a server creature hits for its porte-table
+  // damage and armor reduces by A / (A + k) (capped). Without it: unchanged.
+  const SrpCombatBalance* balance =
+    espmProvider ? espmProvider->GetSrpCombatBalance() : nullptr;
+  const SrpCombatBalance::Creature* creature =
+    balance ? balance->ServerCreature(aggressor) : nullptr;
+  const float incomingDamage =
+    creature ? creature->damage : DetermineDamageFromSource(hitData.source);
 
   // TODO(#461): add difficulty multiplier
   // TODO(#463): add sneak modifier
-  float damage = incomingDamage * CalcArmorDamagePenalty();
+  float damage = incomingDamage *
+    (balance ? balance->ArmorPenalty(CalcOpponentArmorRating())
+             : CalcArmorDamagePenalty());
 
   if (hitData.isPowerAttack) {
-    damage *= 2.f;
+    damage *= balance ? balance->PowerAttackMultiplier(aggressor) : 2.f;
   }
 
   if (hitData.isHitBlocked) {
@@ -203,15 +213,24 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     espm::GetData<espm::SPEL>(spellCastData.spell, espmProvider);
 
   float damage = 0.f;
+  // SRP E2: perk-gated effects (CTDA on the spell entry or on the MGEF, e.g.
+  // Disintegrate 200 on Sparks) are not summed: the server does not evaluate their conditions.
+  const SrpCombatBalance* balance =
+    espmProvider ? espmProvider->GetSrpCombatBalance() : nullptr;
+  const bool skipConditional =
+    balance && balance->spellSkipConditionalEffects;
 
   for (const auto& effect : spellData.effects) {
 
     if (!effect.effectItem || effect.effectFormId == 0) {
       continue;
     }
-
     auto magicEffect =
       espm::GetData<espm::MGEF>(effect.effectFormId, espmProvider);
+
+    if (skipConditional && (effect.hasConditions || magicEffect.hasConditions)) {
+      continue;
+    }
 
     const bool needAddDamage =
       magicEffect.data.IsFlagSet(espm::MGEF::Flags::Hostile) ||

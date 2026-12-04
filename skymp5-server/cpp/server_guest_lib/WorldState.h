@@ -26,12 +26,14 @@
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 #ifdef AddForm
 #  undef AddForm
 #endif
 
 class MpActor;
+struct SrpCombatBalance;
 class FormCallbacks;
 class MpChangeForm;
 namespace Viet {
@@ -110,6 +112,13 @@ public:
   // SRP 30/11: explicit list of exterior original ACHRs the server loads even
   // when the plugin keeps spawnInExterior=false (srpExteriorOriginalsV1).
   void ConfigureSrpExteriorOriginals(const nlohmann::json& config);
+  // SRP E2 (04/12): srpCombatBalanceV1. Null = old combat formulas unchanged.
+  void ConfigureSrpCombatBalance(const nlohmann::json& config);
+  const SrpCombatBalance* GetSrpCombatBalance() const noexcept
+  {
+    return srpCombatBalance.get();
+  }
+  std::shared_ptr<const SrpCombatBalance> srpCombatBalance;
   bool IsSrpExteriorOriginal(uint32_t formId) const;
   std::optional<float> SrpExteriorOriginalRespawnSeconds(uint32_t formId) const;
   bool SrpNpcDeathToListeners() const;
@@ -285,6 +294,8 @@ public:
   std::shared_ptr<spdlog::logger> logger;
   std::vector<std::shared_ptr<PartOneListener>> listeners;
   std::unordered_map<uint32_t, uint32_t> hosters;
+  // SRP 04/12: atores guiados pelo servidor (SrpServerAi). Nenhum cliente hospeda.
+  std::unordered_set<uint32_t> srpServerDriven;
   std::unordered_map<uint32_t, std::map<uint32_t, float>>
     activationChildsByActivationParent;
   std::vector<std::optional<std::chrono::system_clock::time_point>>

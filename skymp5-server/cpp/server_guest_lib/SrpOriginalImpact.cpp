@@ -4,6 +4,7 @@
 #include "PartOne.h"
 #include "ServerState.h"
 #include "SrpActorStats.h"
+#include "SrpCombatBalance.h"
 #include "SrpOriginalLifecycle.h"
 #include "SrpOriginalStats.h"
 #include "WorldState.h"
@@ -14,6 +15,7 @@
 #include <limits>
 #include <sodium.h>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace SrpOriginalImpact {
 namespace {
@@ -312,6 +314,18 @@ Json Reconcile(MpActor& attacker,MpActor& target,Json ledger,Json entry,const Js
 }
 }
 
+namespace {
+std::unordered_map<std::string,AttackFlags>& StashedFlags()
+{
+  static std::unordered_map<std::string,AttackFlags> flags;return flags;
+}
+}
+void StashAttackFlags(const std::string& requestId,AttackFlags flags)
+{
+  auto& all=StashedFlags();if(all.size()>256)all.clear();all[requestId]=flags;
+}
+void ForgetAttackFlags(const std::string& requestId){StashedFlags().erase(requestId);}
+
 Json Begin(PartOne& server,Networking::UserId userId,uint32_t targetId,const std::string& requestId)
 {
   Require(Token(requestId),"SRP_IMPACT_REQUEST_ID_INVALID");
@@ -346,12 +360,18 @@ Json Begin(PartOne& server,Networking::UserId userId,uint32_t targetId,const std
   const auto before=server.worldState.GetChangeFormGeneration(attacker.GetFormId());
   Require(before<std::numeric_limits<uint64_t>::max(),"SRP_IMPACT_GENERATION_OVERFLOW");
   const auto operationId=NewId();
-  const auto intent=Seal({{"schemaVersion",1},{"operationId",operationId},{"requestId",requestId},
+  Json intentBody={{"schemaVersion",1},{"operationId",operationId},{"requestId",requestId},
     {"attacker",identity},{"target",targetIdentity},{"targetId",targetId},
     {"attackerGeneration",before+1},{"targetGeneration",server.worldState.GetChangeFormGeneration(targetId)},
     {"session",server.serverState.SessionIncarnation(userId)},{"userId",userId},{"host",host},
     {"issuedAtMs",now},{"expiresAtMs",now+lifetimeMs},{"weapon",WeaponJson(weapon,attacker)},
-    {"proof",proof}});
+    {"proof",proof}};
+  // SRP E2: power/sneak count on originals only with the balance switch on.
+  const auto* balance=server.worldState.GetSrpCombatBalance();
+  const auto stashed=StashedFlags().find(requestId);
+  if(balance&&balance->originalPowerSneak&&stashed!=StashedFlags().end())
+    intentBody["attack"]={{"power",stashed->second.power},{"sneak",stashed->second.sneak}};
+  const auto intent=Seal(intentBody);
   const auto entry=Seal({{"operationId",operationId},{"state","ISSUED"},{"intent",intent}});
   ledger["operations"][operationId]=entry;ledger["requests"][requestId]=operationId;ledger["pending"]=operationId;
   attacker.RunChangeFormTransaction([&]{
@@ -421,7 +441,12 @@ Json Apply(PartOne& server,Networking::UserId userId,const std::string& operatio
   Require(targetLedger.at("operations").size()<capacity,"SRP_IMPACT_CAPACITY_REQUIRES_RECONCILIATION");
   HitData hit;hit.aggressor=attacker.GetFormId();hit.target=target.GetFormId();hit.source=weapon.source;
   // The single existing damage formula owns native weapon/armor/SRP scaling.
-  // Power, bash, sneak, projectile and client block flags are never copied.
+  // Bash, projectile and client block flags are never copied. SRP E2: power
+  // and sneak come only from this sealed intent (absent = old behaviour).
+  if(intent.contains("attack")){
+    const auto& attack=intent.at("attack");
+    hit.isPowerAttack=attack.value("power",false);hit.isSneakAttack=attack.value("sneak",false);
+  }
   const float damage=server.CalculateDamage(attacker,target,hit);
   const float maximum=target.GetMaximumValues().health;auto values=target.GetActorValues();
   Require(std::isfinite(damage)&&damage>=0 && std::isfinite(maximum)&&maximum>0 &&

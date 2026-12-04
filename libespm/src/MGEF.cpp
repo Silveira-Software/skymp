@@ -20,6 +20,8 @@ MGEF::Data MGEF::GetData(
         };
         result.data.primaryAV = ActorValue(
           ReadFieldScalar<std::underlying_type_t<ActorValue>>(data, dataSize, 0x44));
+      } else if (!std::memcmp(type, "CTDA", 4)) {
+        result.hasConditions = true;
       }
     },
     compressedFieldsCache);

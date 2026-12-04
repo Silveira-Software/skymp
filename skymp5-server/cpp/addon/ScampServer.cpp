@@ -5,6 +5,7 @@
 #include "SrpOriginalEncounter.h"
 #include "SrpCollisionLoader.h"
 #include "SrpOriginalImpact.h"
+#include "SrpServerAi.h"
 
 #include "AtomicActorSpawnV16.h"
 #include "Bot.h"
@@ -127,6 +128,9 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("getAllForms", &ScampServer::GetAllForms),
       InstanceMethod("getLoadedActors", &ScampServer::GetLoadedActors),
       InstanceMethod("inspectSrpNpcAdmission", &ScampServer::InspectSrpNpcAdmission),
+      InstanceMethod("srpServerDrive", &ScampServer::SrpServerDriveNapi),
+      InstanceMethod("srpServerMove", &ScampServer::SrpServerMoveNapi),
+      InstanceMethod("srpServerAnim", &ScampServer::SrpServerAnimNapi),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
       InstanceMethod("getIdFromDesc", &ScampServer::GetIdFromDesc),
       InstanceMethod("castSrpSpell", &ScampServer::CastSrpSpell),
@@ -422,6 +426,8 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       partOne->worldState.ConfigureSrpNpcLiveUnload(serverSettings.at("srpNpcLiveUnloadV1"));
     if (serverSettings.contains("srpExteriorOriginalsV1"))
       partOne->worldState.ConfigureSrpExteriorOriginals(serverSettings.at("srpExteriorOriginalsV1"));
+    if (serverSettings.contains("srpCombatBalanceV1"))
+      partOne->worldState.ConfigureSrpCombatBalance(serverSettings.at("srpCombatBalanceV1"));
     if (serverSettings.contains("srpCollisionV1") && serverSettings.at("srpCollisionV1").value("enabled", false)) {
       partOne->worldState.InstallSrpCollisionScene(
         SrpCollision::LoadServerScene(serverSettings.at("srpCollisionV1"), pluginPaths).scene,
@@ -1266,6 +1272,79 @@ Napi::Value ScampServer::GetLoadedActors(const Napi::CallbackInfo& info)
     throw Napi::Error::New(info.Env(), e.what());
   }
 }
+// SRP 04/12: IA do servidor (protótipo). mp.srpServerDrive(id, on),
+// mp.srpServerMove(id, {pos, rot, direction?, speed?, runMode?, isInJumpState?,
+// isWeapDrawn?, healthPercentage?, lookAt?}), mp.srpServerAnim(id, name).
+Napi::Value ScampServer::SrpServerDriveNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const bool on = NapiHelper::ExtractBoolean(info[1], "on");
+    return Napi::Boolean::New(info.Env(), ::SrpServerDrive(*partOne, id, on));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpServerMoveNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    if (!info[1].IsObject())
+      throw std::runtime_error("srpServerMove: data must be an object");
+    const auto o = info[1].As<Napi::Object>();
+    SrpServerMoveData d;
+    const auto pos = NapiHelper::ExtractNiPoint3(o.Get("pos"), "pos");
+    const auto rot = NapiHelper::ExtractNiPoint3(o.Get("rot"), "rot");
+    for (int i = 0; i < 3; ++i) {
+      d.pos[i] = pos[i];
+      d.rot[i] = rot[i];
+    }
+    for (int i = 0; i < 3; ++i)
+      if (!std::isfinite(d.pos[i]) || !std::isfinite(d.rot[i]))
+        throw std::runtime_error("srpServerMove: pos/rot must be finite");
+    auto num = [&](const char* k, float def) {
+      const auto v = o.Get(k);
+      if (!v.IsNumber())
+        return def;
+      const float f = v.As<Napi::Number>().FloatValue();
+      return std::isfinite(f) ? f : def;
+    };
+    d.direction = num("direction", 0.f);
+    d.speed = num("speed", 0.f);
+    if (o.Get("runMode").IsString()) {
+      d.runMode = o.Get("runMode").As<Napi::String>().Utf8Value();
+      if (d.runMode != "Standing" && d.runMode != "Walking" &&
+          d.runMode != "Running" && d.runMode != "Sprinting")
+        throw std::runtime_error("srpServerMove: bad runMode");
+    }
+    d.isInJumpState = o.Get("isInJumpState").ToBoolean().Value();
+    d.isWeapDrawn = o.Get("isWeapDrawn").ToBoolean().Value();
+    if (o.Get("healthPercentage").IsNumber())
+      d.healthPercentage = std::clamp(num("healthPercentage", 1.f), 0.f, 1.f);
+    if (o.Get("lookAt").IsArray()) {
+      const auto l = NapiHelper::ExtractNiPoint3(o.Get("lookAt"), "lookAt");
+      d.lookAt = std::array<float, 3>{ l[0], l[1], l[2] };
+    }
+    return Napi::Number::New(info.Env(), ::SrpServerMove(*partOne, id, d));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpServerAnimNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "formId");
+    const auto name = NapiHelper::ExtractString(info[1], "animEventName");
+    if (name.empty() || name.size() > 64)
+      throw std::runtime_error("srpServerAnim: bad animEventName");
+    return Napi::Number::New(info.Env(), ::SrpServerAnim(*partOne, id, name));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
 Napi::Value ScampServer::InspectSrpNpcAdmission(const Napi::CallbackInfo& info)
 {
   return NapiHelper::ParseJson(

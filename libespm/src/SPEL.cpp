@@ -19,6 +19,8 @@ SPEL::Data SPEL::GetData(
           Effect{ ReadFieldScalar<uint32_t>(data, dataSize), nullptr });
       } else if (!std::memcmp(type, "EFIT", 4)) {
         result.effects.back().effectItem = reinterpret_cast<const EFIT*>(data);
+      } else if (!std::memcmp(type, "CTDA", 4) && !result.effects.empty()) {
+        result.effects.back().hasConditions = true;
       }
     },
     compressedFieldsCache);
