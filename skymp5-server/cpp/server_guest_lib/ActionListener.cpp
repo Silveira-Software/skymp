@@ -690,6 +690,11 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     return;
   }
 
+  // SRP 04/12: ator guiado pelo servidor nunca tem host de cliente.
+  if (partOne.worldState.srpServerDriven.count(remoteId)) {
+    return;
+  }
+
   // Cold NPCs cannot be materialized by a remote host request. Preserve the
   // original lazy-loading behavior for non-actor objects used by other systems.
   auto remoteForm = partOne.worldState.LookupFormByIdNoLoad(remoteId);

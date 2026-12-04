@@ -26,6 +26,7 @@
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 #ifdef AddForm
 #  undef AddForm
@@ -293,6 +294,8 @@ public:
   std::shared_ptr<spdlog::logger> logger;
   std::vector<std::shared_ptr<PartOneListener>> listeners;
   std::unordered_map<uint32_t, uint32_t> hosters;
+  // SRP 04/12: atores guiados pelo servidor (SrpServerAi). Nenhum cliente hospeda.
+  std::unordered_set<uint32_t> srpServerDriven;
   std::unordered_map<uint32_t, std::map<uint32_t, float>>
     activationChildsByActivationParent;
   std::vector<std::optional<std::chrono::system_clock::time_point>>
