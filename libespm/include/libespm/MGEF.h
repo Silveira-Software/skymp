@@ -90,6 +90,9 @@ public:
     Flags flags;
     ActorValue primaryAV = espm::ActorValue::None;
     EffectType effectType;
+    // SRP perks (04/12/2026): DATA resist value (offset 0x10), e.g.
+    // FireResist / FrostResist / ElectricResist for destruction damage.
+    ActorValue resistValue = espm::ActorValue::None;
 
     [[nodiscard]] inline bool IsFlagSet(Flags flag) const
     {

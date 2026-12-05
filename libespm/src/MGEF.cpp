@@ -18,6 +18,8 @@ MGEF::Data MGEF::GetData(
         result.data.effectType = EffectType{
           ReadFieldScalar<std::underlying_type_t<EffectType>>(data, dataSize, 0x40)
         };
+        result.data.resistValue = ActorValue(
+          ReadFieldScalar<std::underlying_type_t<ActorValue>>(data, dataSize, 0x10));
         result.data.primaryAV = ActorValue(
           ReadFieldScalar<std::underlying_type_t<ActorValue>>(data, dataSize, 0x44));
       } else if (!std::memcmp(type, "CTDA", 4)) {

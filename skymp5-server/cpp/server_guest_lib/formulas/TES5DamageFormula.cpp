@@ -5,6 +5,7 @@
 #include "SrpActorStats.h"
 #include "SrpActorModifiers.h"
 #include "SrpCombatBalance.h"
+#include "SrpPerkCombat.h"
 #include "SpellCastData.h"
 #include "WorldState.h"
 #include "libespm/espm.h"
@@ -36,7 +37,8 @@ private:
   [[nodiscard]] float GetBaseWeaponDamage() const;
   [[nodiscard]] float CalcWeaponRating() const;
   [[nodiscard]] float CalcArmorRatingComponent(
-    const Inventory::Entry& opponentEquipmentEntry) const;
+    const Inventory::Entry& opponentEquipmentEntry,
+    const SrpPerkCombat::Factors* perks) const;
   [[nodiscard]] float CalcOpponentArmorRating() const;
   [[nodiscard]] float CalcMagicEffects(const Effects& effects) const;
   [[nodiscard]] float DetermineDamageFromSource(uint32_t source) const;
@@ -85,7 +87,8 @@ float TES5DamageFormulaImpl::CalcMagicEffects(const Effects& effects) const
 }
 
 float TES5DamageFormulaImpl::CalcArmorRatingComponent(
-  const Inventory::Entry& opponentEquipmentEntry) const
+  const Inventory::Entry& opponentEquipmentEntry,
+  const SrpPerkCombat::Factors* perks) const
 {
   if (opponentEquipmentEntry.GetWorn() != Inventory::Worn::None &&
       espm::GetRecordType(opponentEquipmentEntry.baseId, espmProvider) ==
@@ -94,6 +97,10 @@ float TES5DamageFormulaImpl::CalcArmorRatingComponent(
       espm::GetData<espm::ARMO>(opponentEquipmentEntry.baseId, espmProvider);
     // TODO(#458): take other components into account
     auto ac = static_cast<float>(armorData.baseRatingX100) / 100;
+    // SRP perks Fase 2: Juggernaut / Agile Defender scale the base rating of
+    // the piece (heavy / light; clothing x1). Enchantments are not scaled.
+    if (perks)
+      ac *= SrpPerkCombat::Armor(*perks, armorData);
     if (armorData.enchantmentFormId && !SrpActorModifiers::Managed(target)) {
       // TODO(#632) refactor this effect with actor effect system
       const auto enchantmentData =
@@ -109,9 +116,14 @@ float TES5DamageFormulaImpl::CalcArmorRatingComponent(
 float TES5DamageFormulaImpl::CalcOpponentArmorRating() const
 {
   float combinedArmorRating = 0;
+  const SrpPerkCombat* perkCombat =
+    espmProvider ? espmProvider->GetSrpPerkCombat() : nullptr;
+  const SrpPerkCombat::Factors perks =
+    perkCombat ? perkCombat->Read(target) : SrpPerkCombat::Factors{};
   auto eq = target.GetEquipment();
   for (auto& entry : eq.inv.entries) {
-    combinedArmorRating += CalcArmorRatingComponent(entry);
+    combinedArmorRating +=
+      CalcArmorRatingComponent(entry, perkCombat ? &perks : nullptr);
   }
   return std::max(0.f,combinedArmorRating + SrpActorStats::Read(target).ArmorBonus()+SrpActorModifiers::Read(target).Sum(espm::ActorValue::DamageResist));
 }
@@ -219,6 +231,12 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     espmProvider ? espmProvider->GetSrpCombatBalance() : nullptr;
   const bool skipConditional =
     balance && balance->spellSkipConditionalEffects;
+  // SRP perks Fase 2: Augmented Flames / Frost / Shock of the caster scale the
+  // magnitude by the MGEF resist value. Off = magnitude summed as before.
+  const SrpPerkCombat* perkCombat =
+    espmProvider ? espmProvider->GetSrpPerkCombat() : nullptr;
+  const SrpPerkCombat::Factors perks =
+    perkCombat ? perkCombat->Read(aggressor) : SrpPerkCombat::Factors{};
 
   for (const auto& effect : spellData.effects) {
 
@@ -239,7 +257,10 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     if (needAddDamage &&
         magicEffect.data.primaryAV == espm::ActorValue::Health) {
 
-      damage += effect.effectItem->magnitude;
+      damage += perkCombat
+        ? effect.effectItem->magnitude *
+          SrpPerkCombat::Spell(perks, magicEffect.data)
+        : effect.effectItem->magnitude;
     }
   }
   return damage;

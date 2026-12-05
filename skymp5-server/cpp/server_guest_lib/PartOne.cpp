@@ -2,6 +2,7 @@
 #include "SrpActorStats.h"
 #include "SrpActorModifiers.h"
 #include "SrpCombatBalance.h"
+#include "SrpPerkCombat.h"
 #include "libespm/espm.h"
 #include <cmath>
 #include <array>
@@ -503,7 +504,11 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   }
   // Existing formula still owns equipment, block, sneak and racial unarmed damage.
   // Its armor term includes the SRP armor contribution exactly once.
-  const float scaled = damage * SrpActorStats::Read(aggressor).PhysicalDamageMultiplier(ranged);
+  float scaled = damage * SrpActorStats::Read(aggressor).PhysicalDamageMultiplier(ranged);
+  // SRP perks Fase 2: Armsman / Barbarian / Overdraw by the weapon type of the
+  // hit source (best owned rank). Off = this line never runs.
+  if (const auto* perkCombat = worldState.GetSrpPerkCombat())
+    scaled *= SrpPerkCombat::Weapon(perkCombat->Read(aggressor), hitData.source, aggressor.GetParent());
   // SRP E2: level difference and the player's per-level weapon bonus.
   if (const auto* balance = worldState.GetSrpCombatBalance())
     return scaled * balance->LevelFactor(aggressor, target) *

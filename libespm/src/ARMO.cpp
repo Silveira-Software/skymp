@@ -26,10 +26,13 @@ ARMO::Data ARMO::GetData(CompressedFieldsCache& compressedFieldsCache) const
         result.bodt.present = true;
         result.bodt.bodyPartFlags = ReadFieldScalar<uint32_t>(data, dataSize);
         result.bodt.skill = ReadFieldScalar<uint32_t>(data, dataSize, 4);
+        if (!result.bod2.present && dataSize >= 12)
+          result.armorType = ReadFieldScalar<uint32_t>(data, dataSize, 8);
       } else if (!std::memcmp(type, "BOD2", 4) && dataSize >= 8) {
         result.bod2.present = true;
         result.bod2.bodyPartFlags = ReadFieldScalar<uint32_t>(data, dataSize);
         result.bod2.skill = ReadFieldScalar<uint32_t>(data, dataSize, 4);
+        result.armorType = result.bod2.skill;
       }
     },
     compressedFieldsCache);

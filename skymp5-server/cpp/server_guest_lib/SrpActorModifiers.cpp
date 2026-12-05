@@ -127,6 +127,25 @@ bool Include(Result a,Result b,bool& complete)
   return a==Result::Active&&b==Result::Active;
 }
 }
+std::optional<std::set<uint32_t>> SrpActorModifiers::ReadPerkLedger(
+  const MpActor& subject,WorldState* world)
+{
+  // Same checks, in the same order, as the CTDA HasPerk (448) gate always had:
+  // complete SRP-PERKS-V1 ledger of this profile/character, every entry a
+  // unique FormDesc of a loaded PERK. Anything else = no authority at all.
+  const auto& fields=subject.GetDynamicFields().GetAsJson();if(!fields.contains(kPerkAuthorityProperty))return std::nullopt;
+  const auto& ledger=fields.at(kPerkAuthorityProperty);const auto identity=ActorIdentity(subject);
+  if(!ledger.is_object()||ledger.value("schemaVersion",0)!=1||ledger.value("authority",std::string())!="SRP-PERKS-V1"||!ledger.value("complete",false)||ledger.value("profileId",std::string())!=identity.at("profileId").get<std::string>()||ledger.value("characterId",std::string())!=identity.at("characterId").get<std::string>()||!ledger.contains("revision")||!ledger.at("revision").is_number_unsigned()||!ledger.at("revision").get<uint64_t>()||!ledger.contains("perks")||!ledger.at("perks").is_array())return std::nullopt;
+  std::set<std::string> seen;std::set<uint32_t> out;
+  for(const auto& perk:ledger.at("perks")){
+    if(!perk.is_string()||!seen.insert(perk.get<std::string>()).second)return std::nullopt;
+    uint32_t perkId;try{perkId=FormDesc::FromString(perk.get<std::string>()).ToFormId(world->espmFiles);}catch(...){return std::nullopt;}
+    const auto record=world->GetEspm().GetBrowser().LookupById(perkId);
+    if(!record.rec||record.rec->GetType().ToString()!="PERK")return std::nullopt;
+    out.insert(perkId);
+  }
+  return out;
+}
 SrpActorModifiers::ConditionResult SrpActorModifiers::EvaluateConditions(
   const MpActor& actor,const espm::LookupResult& owner,
   const std::vector<espm::CTDA>& conditions,const MpActor* caster)
@@ -243,17 +262,8 @@ SrpActorModifiers::ConditionResult SrpActorModifiers::EvaluateConditions(
       case 448: {
         const auto id=owner.ToGlobalId(args.firstParameter);const auto rec=world->GetEspm().GetBrowser().LookupById(id);
         if(!rec.rec||rec.rec->GetType().ToString()!="PERK")return Result::Unknown;
-        const auto& fields=subject->GetDynamicFields().GetAsJson();if(!fields.contains("private.srpPerkAuthorityV1"))return Result::Unknown;
-        const auto& ledger=fields.at("private.srpPerkAuthorityV1");const auto identity=ActorIdentity(*subject);
-        if(!ledger.is_object()||ledger.value("schemaVersion",0)!=1||ledger.value("authority",std::string())!="SRP-PERKS-V1"||!ledger.value("complete",false)||ledger.value("profileId",std::string())!=identity.at("profileId").get<std::string>()||ledger.value("characterId",std::string())!=identity.at("characterId").get<std::string>()||!ledger.contains("revision")||!ledger.at("revision").is_number_unsigned()||!ledger.at("revision").get<uint64_t>()||!ledger.contains("perks")||!ledger.at("perks").is_array())return Result::Unknown;
-        std::set<std::string> seen;
-        for(const auto& perk:ledger.at("perks")){
-          if(!perk.is_string()||!seen.insert(perk.get<std::string>()).second)return Result::Unknown;
-          uint32_t perkId;try{perkId=FormDesc::FromString(perk.get<std::string>()).ToFormId(world->espmFiles);}catch(...){return Result::Unknown;}
-          const auto record=world->GetEspm().GetBrowser().LookupById(perkId);
-          if(!record.rec||record.rec->GetType().ToString()!="PERK")return Result::Unknown;
-          if(perkId==id)value=1;
-        }
+        const auto perks=ReadPerkLedger(*subject,world);if(!perks)return Result::Unknown;
+        if(perks->count(id))value=1;
         break;
       }
       case 300: {

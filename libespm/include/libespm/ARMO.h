@@ -24,6 +24,11 @@ public:
       uint32_t bodyPartFlags = 0;
       uint32_t skill = 0;
     } bodt, bod2;
+
+    // SRP perks (04/12/2026): armor type from BOD2 (offset 4) or BODT
+    // (offset 8): 0 light, 1 heavy, 2 clothing; kNoArmorType when absent.
+    static constexpr uint32_t kNoArmorType = 0xffffffff;
+    uint32_t armorType = kNoArmorType;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const;
