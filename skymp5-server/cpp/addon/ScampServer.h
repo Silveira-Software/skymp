@@ -5,6 +5,7 @@
 #include "NetworkingMock.h"
 #include "PartOne.h"
 #include "ScampServerListener.h"
+#include "SrpNavMesh.h"
 
 #include <map>
 #include <memory>
@@ -69,6 +70,9 @@ public:
   Napi::Value SrpServerDriveNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpServerMoveNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpServerAnimNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavZNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavPathNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavStatsNapi(const Napi::CallbackInfo& info);
   Napi::Value GetEspmLoadOrder(const Napi::CallbackInfo& info);
   Napi::Value GetDescFromId(const Napi::CallbackInfo& info);
   Napi::Value GetIdFromDesc(const Napi::CallbackInfo& info);
@@ -120,7 +124,11 @@ public:
     float* outStaminaPercentageBeforeDeath = nullptr) const;
 
 private:
+  SrpNavMesh& GetSrpNav();
+  uint32_t SrpNavWorldId(const Napi::Value& v);
+
   std::shared_ptr<PartOne> partOne;
+  std::unique_ptr<SrpNavMesh> srpNav; // SRP 05/12: navmesh (IA do servidor)
   std::shared_ptr<Networking::IServer> server;
   std::shared_ptr<Networking::MockServer> serverMock;
   std::shared_ptr<ScampServerListener> listener;
