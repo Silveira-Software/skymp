@@ -9,6 +9,8 @@
 #include "SaveGenerationTracker.h"
 #include "SrpNpcAdmission.h"
 #include "HostStopMessage.h"
+#include "HostStartMessage.h"
+#include "ChangeValuesMessage.h"
 #include "libespm/NPC_.h"
 #include "libespm/ScriptData.h"
 #include "libespm/RecordHeaderAccess.h"
@@ -71,6 +73,9 @@ struct WorldState::Impl
   // SRP 30/11: optional pacing of the NPC passes (0 = every tick, as before).
   uint32_t npcTickIntervalMs = 0;
   std::chrono::steady_clock::time_point lastNpcTick{};
+  // SRP 05/12 S3: optional host handoff (false = old release-to-0 rule).
+  bool hostHandoff = false;
+  uint64_t hostHandoffs = 0, hostHandoffNoSuccessor = 0;
   // SRP 30/11: srpExteriorOriginalsV1 (absent = disabled, behaviour unchanged).
   bool exteriorOriginalsEnabled = false, npcDeathToListeners = false;
   std::set<uint32_t> exteriorOriginalIds;
@@ -392,6 +397,9 @@ nlohmann::json WorldState::InspectSrpNpcAdmission() const
   result["exteriorOriginalsEnabled"] = pImpl->exteriorOriginalsEnabled;
   result["exteriorOriginalsListed"] = pImpl->exteriorOriginalIds.size();
   result["npcDeathToListeners"] = pImpl->npcDeathToListeners;
+  result["hostHandoffEnabled"] = pImpl->hostHandoff;
+  result["hostHandoffs"] = pImpl->hostHandoffs;
+  result["hostHandoffNoSuccessor"] = pImpl->hostHandoffNoSuccessor;
   return result;
 }
 bool WorldState::IsSrpOriginalControlled(uint32_t formId)
@@ -707,10 +715,14 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
 {
   if (!forms.empty())
     throw std::runtime_error("SRP_NPC_UNLOAD_CONFIG_BEFORE_LOAD_REQUIRED");
-  // tickIntervalMs is the only optional key (SRP 30/11); anything else is
-  // still rejected so a typo cannot silently change unload behaviour.
+  // tickIntervalMs (SRP 30/11) and hostHandoff (SRP 05/12 S3) are the only
+  // optional keys; anything else is still rejected so a typo cannot silently
+  // change unload behaviour.
   const bool hasInterval = config.is_object() && config.contains("tickIntervalMs");
-  if (!config.is_object() || config.size() != (hasInterval ? 5u : 4u) ||
+  const bool hasHandoff = config.is_object() && config.contains("hostHandoff");
+  if (!config.is_object() ||
+      config.size() != 4u + (hasInterval ? 1u : 0u) + (hasHandoff ? 1u : 0u) ||
+      (hasHandoff && !config.at("hostHandoff").is_boolean()) ||
       (hasInterval && (!config.at("tickIntervalMs").is_number_unsigned() ||
                        config.at("tickIntervalMs").get<uint64_t>() > 2000)) ||
       config.value("schemaVersion", 0) != 1 ||
@@ -729,6 +741,8 @@ void WorldState::ConfigureSrpNpcLiveUnload(const nlohmann::json& config)
   pImpl->maxNpcsPerHost = uint32_t(cap);
   pImpl->npcTickIntervalMs =
     hasInterval ? uint32_t(config.at("tickIntervalMs").get<uint64_t>()) : 0;
+  pImpl->hostHandoff = pImpl->liveUnloadEnabled && hasHandoff &&
+    config.at("hostHandoff").get<bool>();
 }
 
 void WorldState::ConfigureSrpExteriorOriginals(const nlohmann::json& config)
@@ -906,6 +920,152 @@ void WorldState::ReleaseSrpNpcHost(uint32_t id)
   }
 }
 
+bool WorldState::SrpNpcHostHandoffEnabled() const noexcept
+{
+  return pImpl->hostHandoff && pImpl->liveUnloadEnabled;
+}
+
+bool WorldState::IsSrpNpcHandoffEligible(const MpObjectReference& remote) const
+{
+  const auto* actor = remote.AsActor();
+  const auto id = remote.GetFormId();
+  if (!SrpNpcHostHandoffEnabled() || !actor ||
+      !pImpl->npcAdmission.HasLease(id) || srpServerDriven.count(id) ||
+      actor->GetUserId() != Networking::InvalidUserId)
+    return false;
+  const auto& f = actor->GetDynamicFields().GetAsJson();
+  // Montaria protegida: a horse with an owner keeps the old host rule.
+  if (f.contains("srpMountOwner")) {
+    const auto& owner = f.at("srpMountOwner");
+    const bool none = owner.is_null() ||
+      (owner.is_number() && owner.get<double>() == 0) ||
+      (owner.is_string() && owner.get<std::string>().empty()) ||
+      (owner.is_boolean() && !owner.get<bool>());
+    if (!none)
+      return false;
+  }
+  if (id < 0xff000000)
+    return true; // Leased original (lists E1b/E2): no gamemode owner.
+  // S4 server humans (bandits/guards placed by placeActorAtV16) carry the
+  // srpHumanoV1 object instead of a spawn source; the gamemode still decides
+  // when they spawn and despawn, only the network host moves.
+  if (f.contains("srpHumanoV1") && f.at("srpHumanoV1").is_object())
+    return true;
+  if (!f.contains("srpSpawnSource") || !f.at("srpSpawnSource").is_string())
+    return false;
+  const auto source = f.at("srpSpawnSource").get<std::string>();
+  return source == "FAUNA" || source == "HUNTING_NATIVE" || source == "WORLD";
+}
+
+bool WorldState::IsSrpNpcHosterValid(uint32_t npcId) const
+{
+  const auto h = hosters.find(npcId);
+  if (h == hosters.end() || h->second == 0)
+    return false;
+  const auto n = forms.find(npcId), o = forms.find(h->second);
+  if (n == forms.end() || o == forms.end() || !n->second ||
+      !o->second || !n->second->AsObjectReference() || !o->second->AsActor())
+    return false;
+  return CanSrpNpcHost(*n->second->AsObjectReference(), *o->second->AsActor());
+}
+
+MpActor* WorldState::PickSrpNpcSuccessor(const MpObjectReference& remote,
+                                         uint32_t excludeHoster) const
+{
+  // Nearest listener that may host it (same cell, 3x3 cold grid, cap).
+  // Ties go to the lowest form id so the choice is deterministic.
+  MpActor* best = nullptr;
+  double bestDistance = 0;
+  const auto& p = remote.GetPos();
+  for (MpActor* candidate : remote.GetActorListeners()) {
+    if (!candidate || candidate == remote.AsActor() ||
+        candidate->GetFormId() == excludeHoster ||
+        candidate->GetUserId() == Networking::InvalidUserId ||
+        candidate->IsDisabled() || !CanSrpNpcHost(remote, *candidate))
+      continue;
+    const auto& q = candidate->GetPos();
+    const double dx = double(p.x) - q.x, dy = double(p.y) - q.y,
+                 dz = double(p.z) - q.z;
+    const double distance = dx * dx + dy * dy + dz * dz;
+    if (!best || distance < bestDistance ||
+        (distance == bestDistance &&
+         candidate->GetFormId() < best->GetFormId())) {
+      best = candidate;
+      bestDistance = distance;
+    }
+  }
+  return best;
+}
+
+void WorldState::TransferSrpNpcHost(uint32_t id, MpActor& successor,
+                                    const char* reason)
+{
+  const auto found = forms.find(id);
+  if (found == forms.end() || !found->second)
+    return;
+  const auto keepAlive = found->second;
+  auto* ref = keepAlive->AsObjectReference();
+  if (!ref)
+    return;
+  const auto h = hosters.find(id);
+  const uint32_t previous = h == hosters.end() ? 0 : h->second;
+  const uint64_t longId =
+    ref->AsActor() && id < 0xff000000 ? uint64_t(id) + 0x100000000 : id;
+  if (previous != 0 && previous != successor.GetFormId()) {
+    const auto owner = forms.find(previous);
+    auto* actor = owner != forms.end() && owner->second
+      ? owner->second->AsActor()
+      : nullptr;
+    if (actor && actor->GetUserId() != Networking::InvalidUserId) {
+      HostStopMessage stop;
+      stop.target = longId;
+      actor->SendToUser(stop, true);
+    }
+  }
+  hosters[id] = successor.GetFormId();
+  if (logger)
+    logger->info("Hoster changed from {0:x} to {1:x} npc {2:x} handoff {3}",
+                 previous, successor.GetFormId(), id, reason);
+  else
+    spdlog::info("Hoster changed from {0:x} to {1:x} npc {2:x} handoff {3}",
+                 previous, successor.GetFormId(), id, reason);
+  // Successor gets isHostedByOther=false, every other listener keeps true:
+  // nobody sees a "no host" moment. Same messages as UpdateHoster, but only
+  // to listeners with a connected user: an offline listener (the NPC itself,
+  // a disconnected sheet) would be rerouted to the new host as "true".
+  ref->UpdateHosterConnectedOnly(successor.GetFormId());
+  const auto idx = ref->GetIdx();
+  if (idx <= static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+    if (lastMovUpdateByIdx.size() <= idx)
+      lastMovUpdateByIdx.resize(static_cast<size_t>(idx) + 1);
+    // Same guard as OnHostAttempt: the new host has 2 s to start sending.
+    lastMovUpdateByIdx[idx] = std::chrono::system_clock::now();
+  }
+  if (auto* actor = ref->AsActor())
+    actor->EquipBestWeapon();
+  HostStartMessage start;
+  start.target = longId;
+  successor.SendToUser(start, true);
+  ++pImpl->hostHandoffs;
+  // Same deferred health sync as OnHostAttempt (the new host's local copy
+  // was the immortal follower until now).
+  SetTimer(std::chrono::seconds(1))
+    .Then([this, id, expected = std::weak_ptr<MpForm>(keepAlive)](Viet::Void) {
+      const auto previousForm = expected.lock();
+      const auto current = LookupFormByIdNoLoad(id);
+      auto* actor = current ? current->AsActor() : nullptr;
+      if (!previousForm || current != previousForm || !actor)
+        return;
+      const auto changeForm = actor->GetChangeForm();
+      ChangeValuesMessage msg;
+      msg.idx = actor->GetIdx();
+      msg.data.health = changeForm.actorValues.healthPercentage;
+      msg.data.magicka = changeForm.actorValues.magickaPercentage;
+      msg.data.stamina = changeForm.actorValues.staminaPercentage;
+      actor->GetActorToSendTo().SendToUser(msg, true);
+    });
+}
+
 bool WorldState::SrpNpcCanSuspend(const MpActor& actor)
 {
   const auto id = actor.GetFormId();
@@ -1019,8 +1179,25 @@ void WorldState::TickSrpNpcLiveUnload()
         !CanSrpNpcHost(*n->second->AsObjectReference(), *h->second->AsActor()))
       revoke.push_back(id);
   }
-  for (auto id : revoke)
+  for (auto id : revoke) {
+    // SRP 05/12 S3: hand the NPC to the nearest valid listener right away.
+    if (pImpl->hostHandoff) {
+      const auto n = forms.find(id);
+      auto* ref = n != forms.end() && n->second
+        ? n->second->AsObjectReference()
+        : nullptr;
+      if (ref && IsSrpNpcHandoffEligible(*ref)) {
+        const auto h = hosters.find(id);
+        const uint32_t owner = h == hosters.end() ? 0 : h->second;
+        if (MpActor* next = PickSrpNpcSuccessor(*ref, owner)) {
+          TransferSrpNpcHost(id, *next, "revoke");
+          continue;
+        }
+        ++pImpl->hostHandoffNoSuccessor;
+      }
+    }
     ReleaseSrpNpcHost(id);
+  }
   const auto now = std::chrono::steady_clock::now();
   std::vector<uint32_t> candidates;
   // Observers are owned for the whole pass (same keepAlive rule as candidates)

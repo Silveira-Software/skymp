@@ -213,6 +213,13 @@ void ActionListener::OnUpdateAnimation(const RawMessageData& rawMsgData,
 
   // Only process animation system and set last anim event for player's actor
   if (targetActor != myActor) {
+    // SRP 05/12 S3: SendToNeighbours accepted it, so the sender is the host.
+    // Keep the NPC's last pose (sitting, lying...) for players who start to
+    // see it later; CreateActor already carries GetLastAnimEvent(). Walking
+    // clears it in OnUpdateMovement, exactly like for players.
+    if (partOne.worldState.IsSrpNpcHandoffEligible(*targetActor)) {
+      targetActor->SetLastAnimEvent(msg.data);
+    }
     return;
   }
 
@@ -742,7 +749,14 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
 
   const auto hostResetTimeout = std::chrono::seconds(2);
 
-  if (hoster == 0 || !lastRemoteUpdate ||
+  // SRP 05/12 S3: if the current host already left, went offline or walked
+  // out of range, the requester (who passed CanSrpNpcHost) takes over now
+  // instead of waiting 2 s without movement.
+  const bool hosterGone = hoster != 0 && hoster != me->GetFormId() &&
+    partOne.worldState.IsSrpNpcHandoffEligible(remote) &&
+    !partOne.worldState.IsSrpNpcHosterValid(remoteId);
+
+  if (hoster == 0 || hosterGone || !lastRemoteUpdate ||
       std::chrono::system_clock::now() - *lastRemoteUpdate >
         hostResetTimeout) {
     // A newly hosted actor may not have sent a movement packet yet.
@@ -751,8 +765,9 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
         static_cast<size_t>(remoteIdx) + 1);
     }
 
-    partOne.GetLogger().info("Hoster changed from {0:x} to {1:x}", prevHoster,
-                             me->GetFormId());
+    // SRP 05/12 S3: the NPC id is appended so the log can be measured.
+    partOne.GetLogger().info("Hoster changed from {0:x} to {1:x} npc {2:x}",
+                             prevHoster, me->GetFormId(), remoteId);
     hoster = me->GetFormId();
     remote.UpdateHoster(hoster);
 

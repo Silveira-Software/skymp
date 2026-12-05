@@ -132,6 +132,19 @@ public:
   bool SrpNpcDeathToListeners() const;
   void TickSrpNpcLiveUnload();
   bool CanSrpNpcHost(const MpObjectReference& remote, const MpActor& host) const;
+  // SRP 05/12 S3: srpNpcLiveUnloadV1.hostHandoff (absent/false = old rules).
+  // When the host of an eligible NPC leaves or walks away, the server picks
+  // the nearest listener that may host it and hands the NPC over at once,
+  // instead of telling everyone "no host" (the gap where every PC ran its own
+  // AI). Mounts (srpMountOwner), server-driven actors and NPCs outside the
+  // FAUNA/HUNTING_NATIVE/WORLD/original sources keep the old behaviour.
+  bool SrpNpcHostHandoffEnabled() const noexcept;
+  bool IsSrpNpcHandoffEligible(const MpObjectReference& remote) const;
+  bool IsSrpNpcHosterValid(uint32_t npcId) const;
+  MpActor* PickSrpNpcSuccessor(const MpObjectReference& remote,
+                               uint32_t excludeHoster) const;
+  void TransferSrpNpcHost(uint32_t npcId, MpActor& successor,
+                          const char* reason);
   bool IsSrpNpcSuspending(uint32_t formId) const;
   void NotifySrpNpcConnection(uint32_t userId, bool connected);
   void InstallSrpCollisionScene(std::shared_ptr<const SrpCollision::Scene> scene,
