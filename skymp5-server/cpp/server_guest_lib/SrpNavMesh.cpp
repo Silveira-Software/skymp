@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <queue>
@@ -20,6 +21,10 @@ constexpr float kCell = 4096.f;
 constexpr float kBucket = 512.f;
 constexpr uint16_t kFlagWater = 0x0200;
 constexpr uint32_t kNoTri = std::numeric_limits<uint32_t>::max();
+constexpr uint32_t kMaxSlots = 65536; // id do triângulo = slot << 16 | local
+constexpr uint32_t kMaxLocal = 65536;
+constexpr uint8_t kBlkBox = 1;  // sob uma caixa de bloqueio
+constexpr uint8_t kBlkDoor = 2; // triângulo de porta fechada
 using V3 = std::array<float, 3>;
 
 uint64_t CellKey(uint32_t w, int16_t gx, int16_t gy)
@@ -112,14 +117,36 @@ struct SrpNavMesh::Impl
   };
   struct Tri
   {
-    uint32_t v[3];
-    int32_t nb[3]; // >=0 triângulo global; -1 nada; <=-2 link -(nb+2)
+    uint16_t v[3]; // vértice local da malha
+    int32_t nb[3]; // >=0 triângulo local; -1 nada; <=-2 link -(nb+2)
     uint16_t flags;
+    uint8_t blk; // kBlkBox | kBlkDoor
   };
+  // Uma navmesh carregada. Fica num "slot"; ao descarregar, o slot volta
+  // para a lista livre. Nada guarda id de triângulo de outra malha (os links
+  // são resolvidos pelo formId a cada uso), então descarregar é seguro.
   struct Mesh
   {
+    bool live = false;
     uint32_t formId = 0;
-    uint32_t triBase = 0, triCount = 0;
+    uint32_t world = 0;
+    uint64_t cell = 0;
+    uint64_t lastUse = 0;
+    std::vector<V3> verts;
+    std::vector<Tri> tris;
+    std::vector<RawLink> links;
+    std::vector<RawDoor> doors;
+    std::vector<uint64_t> bucketKeys;
+    uint32_t bucketEntries = 0;
+    V3 bmin{ 0, 0, 0 }, bmax{ 0, 0, 0 };
+    uint64_t bytes = 0;
+    uint32_t blocked = 0;
+    uint32_t doorTris = 0;
+  };
+  struct Cell
+  {
+    std::vector<uint32_t> slots;
+    uint64_t lastUse = 0;
   };
   struct World
   {
@@ -131,21 +158,51 @@ struct SrpNavMesh::Impl
     V3 p;
     uint32_t tri = kNoTri;
   };
+  struct Box
+  {
+    uint32_t id = 0;
+    uint32_t world = 0;
+    V3 mn{ 0, 0, 0 }, mx{ 0, 0, 0 };
+  };
 
   const espm::CombineBrowser* br = nullptr;
-  uint32_t maxTriangles = 0;
+  SrpNavLimits lim;
   bool indexed = false;
   std::unordered_map<uint64_t, std::vector<RecRef>> index;
   std::unordered_map<uint32_t, uint64_t> cellOfMesh;
   std::unordered_set<uint32_t> exteriorWorlds;
-  std::unordered_set<uint64_t> loadedCells;
-  std::unordered_map<uint32_t, uint32_t> meshByFormId;
-  std::vector<Mesh> meshes;
-  std::vector<V3> verts;
-  std::vector<Tri> tris;
-  std::vector<RawLink> links;
+  std::unordered_map<uint64_t, Cell> cells;
+  std::unordered_map<uint32_t, uint32_t> meshByFormId; // formId -> slot
+  std::deque<Mesh> meshes; // deque: referências estáveis ao crescer
+  std::vector<uint32_t> freeSlots;
   std::unordered_map<uint32_t, World> worlds;
+  std::vector<SrpNavAnchor> anchors;
+  std::vector<Box> boxes;
+  uint32_t nextBoxId = 1;
+  std::unordered_set<uint32_t> closedDoors;
+  uint64_t clock = 0;
+  uint64_t totTris = 0, totVerts = 0, totBytes = 0, liveMeshes = 0;
+  uint64_t totBlocked = 0, totDoorTris = 0;
   SrpNavStats st;
+
+  // orçamento
+  SrpNavBudgetState bud;
+  double lastRefill = -1;
+  double testNow = -1;
+  std::chrono::steady_clock::time_point t0Clock =
+    std::chrono::steady_clock::now();
+
+  static uint32_t Id(uint32_t slot, uint32_t local)
+  {
+    return (slot << 16) | local;
+  }
+  const Tri& T(uint32_t t) const { return meshes[t >> 16].tris[t & 0xffff]; }
+  Tri& T(uint32_t t) { return meshes[t >> 16].tris[t & 0xffff]; }
+  const V3& Vt(uint32_t t, int k) const
+  {
+    const Mesh& m = meshes[t >> 16];
+    return m.verts[m.tris[t & 0xffff].v[k]];
+  }
 
   void EnsureIndex()
   {
@@ -210,74 +267,265 @@ struct SrpNavMesh::Impl
     return exteriorWorlds.count(world) > 0;
   }
 
-  bool AddMeshInternal(uint32_t world, bool exterior, uint32_t formId,
-                       const std::vector<V3>& v, const std::vector<RawTri>& t,
-                       const std::vector<RawLink>& l)
+  // ---------- bloqueios ----------
+  static bool Overlap2(const V3& amn, const V3& amx, const V3& bmn,
+                       const V3& bmx)
   {
+    return amn[0] <= bmx[0] && amx[0] >= bmn[0] && amn[1] <= bmx[1] &&
+      amx[1] >= bmn[1];
+  }
+
+  // Triângulo "sob" a caixa: altura dele na faixa da caixa (com folga de
+  // 128 u para baixo) e o centro dele dentro da caixa, ou o centro da caixa
+  // dentro dele (objeto pequeno sobre triângulo grande).
+  bool TriUnderBox(const Mesh& m, const Tri& t, const Box& b) const
+  {
+    const V3& a = m.verts[t.v[0]];
+    const V3& c = m.verts[t.v[1]];
+    const V3& d = m.verts[t.v[2]];
+    const float zmin = std::min({ a[2], c[2], d[2] });
+    const float zmax = std::max({ a[2], c[2], d[2] });
+    if (zmax < b.mn[2] - 128.f || zmin > b.mx[2])
+      return false;
+    const float cx = (a[0] + c[0] + d[0]) / 3.f;
+    const float cy = (a[1] + c[1] + d[1]) / 3.f;
+    if (cx >= b.mn[0] && cx <= b.mx[0] && cy >= b.mn[1] && cy <= b.mx[1])
+      return true;
+    const float px = (b.mn[0] + b.mx[0]) / 2.f;
+    const float py = (b.mn[1] + b.mx[1]) / 2.f;
+    const float area =
+      Cross2(c[0] - a[0], c[1] - a[1], d[0] - a[0], d[1] - a[1]);
+    if (std::fabs(area) < 1e-3f)
+      return false;
+    const float u = Cross2(c[0] - px, c[1] - py, d[0] - px, d[1] - py) / area;
+    const float v = Cross2(d[0] - px, d[1] - py, a[0] - px, a[1] - py) / area;
+    return u >= 0 && v >= 0 && 1.f - u - v >= 0;
+  }
+
+  void SetBlk(Mesh& m, Tri& t, uint8_t value)
+  {
+    if (bool(t.blk) != bool(value)) {
+      if (value) {
+        ++m.blocked;
+        ++totBlocked;
+      } else {
+        --m.blocked;
+        --totBlocked;
+      }
+    }
+    t.blk = value;
+  }
+
+  bool BoxBlocks(const Mesh& m, const Tri& t) const
+  {
+    for (const auto& b : boxes)
+      if (b.world == m.world && Overlap2(m.bmin, m.bmax, b.mn, b.mx) &&
+          TriUnderBox(m, t, b))
+        return true;
+    return false;
+  }
+
+  bool DoorClosedOn(const Mesh& m, uint32_t local) const
+  {
+    for (const auto& d : m.doors)
+      if (d.tri == local && closedDoors.count(d.doorRef))
+        return true;
+    return false;
+  }
+
+  // ---------- carga / descarga ----------
+  // Devolve o slot, ou -1 (malha inválida ou sem slot).
+  int64_t AddMeshInternal(uint32_t world, bool exterior, uint64_t cellKey,
+                          uint32_t formId, const std::vector<V3>& v,
+                          const std::vector<RawTri>& t,
+                          const std::vector<RawLink>& l,
+                          const std::vector<RawDoor>& d)
+  {
+    if (t.size() > kMaxLocal || v.size() > 65535)
+      return -1;
     for (const auto& tri : t) {
       for (int k = 0; k < 3; ++k) {
         if (tri.v[k] < 0 || size_t(tri.v[k]) >= v.size())
-          return false;
+          return -1;
+        // vértice absurdo (há NAVM com 0xCCCCCCCC no Skyrim.esm): malha ruim
+        for (float c : v[size_t(tri.v[k])])
+          if (!std::isfinite(c) || std::fabs(c) > 4e6f)
+            return -1;
         const bool linked = tri.flags & (1 << k);
         if (linked ? (tri.edge[k] < 0 || size_t(tri.edge[k]) >= l.size())
                    : (tri.edge[k] < -1 || tri.edge[k] >= int(t.size())))
-          return false;
+          return -1;
       }
     }
-    const uint32_t vbase = uint32_t(verts.size());
-    const uint32_t tbase = uint32_t(tris.size());
-    const uint32_t lbase = uint32_t(links.size());
-    verts.insert(verts.end(), v.begin(), v.end());
-    links.insert(links.end(), l.begin(), l.end());
-    World& w = worlds[world];
-    w.exterior = exterior;
+    uint32_t slot;
+    if (!freeSlots.empty()) {
+      slot = freeSlots.back();
+      freeSlots.pop_back();
+    } else {
+      if (meshes.size() >= kMaxSlots)
+        return -1;
+      slot = uint32_t(meshes.size());
+      meshes.emplace_back();
+    }
+    Mesh& m = meshes[slot];
+    m = Mesh{};
+    m.live = true;
+    m.formId = formId;
+    m.world = world;
+    m.cell = cellKey;
+    m.lastUse = clock;
+    m.verts = v;
+    m.links = l;
+    for (const auto& door : d)
+      if (door.tri < t.size())
+        m.doors.push_back(door);
+    m.tris.reserve(t.size());
     for (const auto& raw : t) {
       Tri tri{};
       tri.flags = raw.flags;
       for (int k = 0; k < 3; ++k) {
-        tri.v[k] = vbase + uint32_t(raw.v[k]);
+        tri.v[k] = uint16_t(raw.v[k]);
         if (raw.flags & (1 << k))
-          tri.nb[k] = -(int32_t(lbase + uint32_t(raw.edge[k])) + 2);
+          tri.nb[k] = -(int32_t(raw.edge[k]) + 2);
         else
-          tri.nb[k] = raw.edge[k] >= 0 ? int32_t(tbase + raw.edge[k]) : -1;
+          tri.nb[k] = raw.edge[k] >= 0 ? int32_t(raw.edge[k]) : -1;
       }
-      const uint32_t id = uint32_t(tris.size());
-      tris.push_back(tri);
-      float x0 = verts[tri.v[0]][0], x1 = x0, y0 = verts[tri.v[0]][1], y1 = y0;
+      m.tris.push_back(tri);
+    }
+    // caixa só dos vértices usados por triângulos
+    bool first = true;
+    for (const auto& tri : t)
+      for (int k = 0; k < 3; ++k) {
+        const V3& p = v[size_t(tri.v[k])];
+        if (first) {
+          m.bmin = m.bmax = p;
+          first = false;
+        }
+        for (int c = 0; c < 3; ++c) {
+          m.bmin[c] = std::min(m.bmin[c], p[c]);
+          m.bmax[c] = std::max(m.bmax[c], p[c]);
+        }
+      }
+    World& w = worlds[world];
+    w.exterior = exterior;
+    for (uint32_t i = 0; i < m.tris.size(); ++i) {
+      const Tri& tri = m.tris[i];
+      float x0 = v[tri.v[0]][0], x1 = x0, y0 = v[tri.v[0]][1], y1 = y0;
       for (int k = 1; k < 3; ++k) {
-        x0 = std::min(x0, verts[tri.v[k]][0]);
-        x1 = std::max(x1, verts[tri.v[k]][0]);
-        y0 = std::min(y0, verts[tri.v[k]][1]);
-        y1 = std::max(y1, verts[tri.v[k]][1]);
+        x0 = std::min(x0, v[tri.v[k]][0]);
+        x1 = std::max(x1, v[tri.v[k]][0]);
+        y0 = std::min(y0, v[tri.v[k]][1]);
+        y1 = std::max(y1, v[tri.v[k]][1]);
       }
       for (int32_t bx = BucketOf(x0); bx <= BucketOf(x1); ++bx)
-        for (int32_t by = BucketOf(y0); by <= BucketOf(y1); ++by)
-          w.buckets[BucketKey(bx, by)].push_back(id);
+        for (int32_t by = BucketOf(y0); by <= BucketOf(y1); ++by) {
+          const uint64_t key = BucketKey(bx, by);
+          w.buckets[key].push_back(Id(slot, i));
+          m.bucketKeys.push_back(key);
+          ++m.bucketEntries;
+        }
     }
-    meshByFormId[formId] = uint32_t(meshes.size());
-    meshes.push_back({ formId, tbase, uint32_t(t.size()) });
-    return true;
+    std::sort(m.bucketKeys.begin(), m.bucketKeys.end());
+    m.bucketKeys.erase(std::unique(m.bucketKeys.begin(), m.bucketKeys.end()),
+                       m.bucketKeys.end());
+    m.bucketKeys.shrink_to_fit();
+    m.doors.shrink_to_fit();
+
+    // bloqueios que já existiam
+    for (uint32_t i = 0; i < m.tris.size(); ++i) {
+      uint8_t blk = 0;
+      if (!boxes.empty() && BoxBlocks(m, m.tris[i]))
+        blk |= kBlkBox;
+      if (!closedDoors.empty() && DoorClosedOn(m, i))
+        blk |= kBlkDoor;
+      SetBlk(m, m.tris[i], blk);
+    }
+    m.doorTris = uint32_t(m.doors.size());
+    totDoorTris += m.doorTris;
+
+    m.bytes = sizeof(Mesh) + 64 + m.verts.capacity() * sizeof(V3) +
+      m.tris.capacity() * sizeof(Tri) + m.links.capacity() * sizeof(RawLink) +
+      m.doors.capacity() * sizeof(RawDoor) +
+      m.bucketKeys.capacity() * (sizeof(uint64_t) + 16) +
+      uint64_t(m.bucketEntries) * sizeof(uint32_t);
+    totTris += m.tris.size();
+    totVerts += m.verts.size();
+    totBytes += m.bytes;
+    ++liveMeshes;
+    meshByFormId[formId] = slot;
+    return slot;
   }
 
-  // false = teto de triângulos (a célula fica para depois)
+  void UnloadMesh(uint32_t slot)
+  {
+    Mesh& m = meshes[slot];
+    if (!m.live)
+      return;
+    auto w = worlds.find(m.world);
+    if (w != worlds.end()) {
+      for (uint64_t key : m.bucketKeys) {
+        auto b = w->second.buckets.find(key);
+        if (b == w->second.buckets.end())
+          continue;
+        auto& vec = b->second;
+        vec.erase(
+          std::remove_if(vec.begin(), vec.end(),
+                         [&](uint32_t id) { return (id >> 16) == slot; }),
+          vec.end());
+        if (vec.empty())
+          w->second.buckets.erase(b);
+      }
+    }
+    auto f = meshByFormId.find(m.formId);
+    if (f != meshByFormId.end() && f->second == slot)
+      meshByFormId.erase(f);
+    totTris -= m.tris.size();
+    totVerts -= m.verts.size();
+    totBytes -= m.bytes;
+    totBlocked -= m.blocked;
+    totDoorTris -= m.doorTris;
+    --liveMeshes;
+    st.unloadedTriangles += m.tris.size();
+    m = Mesh{}; // solta a memória
+    freeSlots.push_back(slot);
+  }
+
+  void UnloadCell(uint64_t key)
+  {
+    auto c = cells.find(key);
+    if (c == cells.end())
+      return;
+    for (uint32_t s : c->second.slots)
+      UnloadMesh(s);
+    cells.erase(c);
+    ++st.unloadedCells;
+  }
+
+  bool OverHard() const
+  {
+    return totTris >= lim.maxTriangles || totBytes >= lim.maxBytes;
+  }
+
+  // false = teto (a célula fica para depois)
   bool LoadCell(uint64_t key)
   {
-    if (loadedCells.count(key))
-      return true;
-    EnsureIndex();
-    auto it = index.find(key);
-    if (it == index.end()) {
-      loadedCells.insert(key);
+    auto c = cells.find(key);
+    if (c != cells.end()) {
+      c->second.lastUse = clock;
       return true;
     }
-    if (tris.size() >= maxTriangles) {
+    EnsureIndex();
+    auto it = index.find(key);
+    if (it == index.end())
+      return true; // célula sem navmesh: nada a guardar
+    if (OverHard()) {
       ++st.budgetHits;
       return false;
     }
-    loadedCells.insert(key);
     const auto t0 = std::chrono::steady_clock::now();
     const uint32_t world = uint32_t(key >> 32);
     const bool exterior = exteriorWorlds.count(world) > 0;
+    std::vector<uint32_t> slots;
     for (const auto& r : it->second) {
       if (meshByFormId.count(r.formId))
         continue;
@@ -285,40 +533,53 @@ struct SrpNavMesh::Impl
       std::vector<V3> v;
       std::vector<RawTri> t;
       std::vector<RawLink> l;
+      std::vector<RawDoor> d;
       try {
-        ForNvnm(r.rec, [&](const char* d, uint32_t size) {
+        ForNvnm(r.rec, [&](const char* data, uint32_t size) {
           uint64_t p = 16;
-          const int32_t nv = ReadAt<int32_t>(d, size, p);
+          const int32_t nv = ReadAt<int32_t>(data, size, p);
           p += 4;
           if (nv < 0 || uint64_t(nv) * 12 > size)
             throw std::runtime_error("navmesh: bad vertex count");
           v.resize(size_t(nv));
           for (auto& x : v) {
             for (int k = 0; k < 3; ++k)
-              x[k] = ReadAt<float>(d, size, p + 4 * k);
+              x[k] = ReadAt<float>(data, size, p + 4 * k);
             p += 12;
           }
-          const int32_t nt = ReadAt<int32_t>(d, size, p);
+          const int32_t nt = ReadAt<int32_t>(data, size, p);
           p += 4;
           if (nt < 0 || uint64_t(nt) * 16 > size)
             throw std::runtime_error("navmesh: bad triangle count");
           t.resize(size_t(nt));
           for (auto& x : t) {
             for (int k = 0; k < 3; ++k) {
-              x.v[k] = ReadAt<int16_t>(d, size, p + 2 * k);
-              x.edge[k] = ReadAt<int16_t>(d, size, p + 6 + 2 * k);
+              x.v[k] = ReadAt<int16_t>(data, size, p + 2 * k);
+              x.edge[k] = ReadAt<int16_t>(data, size, p + 6 + 2 * k);
             }
-            x.flags = ReadAt<uint16_t>(d, size, p + 12);
+            x.flags = ReadAt<uint16_t>(data, size, p + 12);
             p += 16;
           }
-          const int32_t ne = ReadAt<int32_t>(d, size, p);
+          const int32_t ne = ReadAt<int32_t>(data, size, p);
           p += 4;
           if (ne < 0 || uint64_t(ne) * 10 > size)
             throw std::runtime_error("navmesh: bad link count");
           l.resize(size_t(ne));
           for (auto& x : l) {
-            x.meshFormId = info.ToGlobalId(ReadAt<uint32_t>(d, size, p + 4));
-            x.tri = ReadAt<uint16_t>(d, size, p + 8);
+            x.meshFormId =
+              info.ToGlobalId(ReadAt<uint32_t>(data, size, p + 4));
+            x.tri = ReadAt<uint16_t>(data, size, p + 8);
+            p += 10;
+          }
+          // portas: tri (u16), desconhecido (u32), REFR da porta (u32)
+          const int32_t nd = ReadAt<int32_t>(data, size, p);
+          p += 4;
+          if (nd < 0 || uint64_t(nd) * 10 > size)
+            throw std::runtime_error("navmesh: bad door count");
+          d.resize(size_t(nd));
+          for (auto& x : d) {
+            x.tri = ReadAt<uint16_t>(data, size, p);
+            x.doorRef = info.ToGlobalId(ReadAt<uint32_t>(data, size, p + 6));
             p += 10;
           }
         });
@@ -326,11 +587,70 @@ struct SrpNavMesh::Impl
         ++st.badMeshes;
         continue;
       }
-      if (!AddMeshInternal(world, exterior, r.formId, v, t, l))
+      const int64_t slot =
+        AddMeshInternal(world, exterior, key, r.formId, v, t, l, d);
+      if (slot < 0)
         ++st.badMeshes;
+      else
+        slots.push_back(uint32_t(slot));
     }
+    Cell& cell = cells[key];
+    cell.slots = std::move(slots);
+    cell.lastUse = clock;
+    ++st.loadedCellsTotal;
     st.loadMs += MsSince(t0);
     return true;
+  }
+
+  // Passou do teto: descarrega as células usadas há mais tempo, menos as
+  // protegidas (perto de âncora), até ficar abaixo de lowWater.
+  uint32_t Maintain()
+  {
+    const double hiT = double(lim.maxTriangles) * lim.highWater;
+    const double hiB = double(lim.maxBytes) * lim.highWater;
+    if (double(totTris) <= hiT && double(totBytes) <= hiB)
+      return 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unordered_set<uint64_t> keep;
+    const int r = std::max(0, lim.keepRadiusCells);
+    for (const auto& a : anchors) {
+      if (exteriorWorlds.count(a.worldOrCell) ||
+          (worlds.count(a.worldOrCell) && worlds[a.worldOrCell].exterior)) {
+        const int16_t cx = CellOf(a.x), cy = CellOf(a.y);
+        for (int dx = -r; dx <= r; ++dx)
+          for (int dy = -r; dy <= r; ++dy)
+            keep.insert(
+              CellKey(a.worldOrCell, int16_t(cx + dx), int16_t(cy + dy)));
+      } else {
+        keep.insert(CellKey(a.worldOrCell, 0, 0));
+      }
+    }
+    std::vector<std::pair<uint64_t, uint64_t>> cand; // (uso, célula)
+    uint32_t protectedLoaded = 0;
+    for (const auto& [key, cell] : cells) {
+      if (keep.count(key)) {
+        ++protectedLoaded;
+        continue;
+      }
+      uint64_t use = cell.lastUse;
+      for (uint32_t s : cell.slots)
+        use = std::max(use, meshes[s].lastUse);
+      cand.push_back({ use, key });
+    }
+    std::sort(cand.begin(), cand.end());
+    const double loT = double(lim.maxTriangles) * lim.lowWater;
+    const double loB = double(lim.maxBytes) * lim.lowWater;
+    uint32_t n = 0;
+    for (const auto& [use, key] : cand) {
+      if (double(totTris) <= loT && double(totBytes) <= loB)
+        break;
+      UnloadCell(key);
+      ++n;
+    }
+    ++st.unloadPasses;
+    st.protectedCells = protectedLoaded;
+    st.unloadMs += MsSince(t0);
+    return n;
   }
 
   void EnsureAround(uint32_t world, float x, float y, int radiusCells)
@@ -358,9 +678,9 @@ struct SrpNavMesh::Impl
   // Coordenadas baricêntricas de (x, y) no triângulo (no plano).
   bool Bary(uint32_t t, float x, float y, float& u, float& v, float& w)
   {
-    const V3& a = verts[tris[t].v[0]];
-    const V3& b = verts[tris[t].v[1]];
-    const V3& c = verts[tris[t].v[2]];
+    const V3& a = Vt(t, 0);
+    const V3& b = Vt(t, 1);
+    const V3& c = Vt(t, 2);
     const float area =
       Cross2(b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]);
     if (std::fabs(area) < 1e-3f)
@@ -373,8 +693,7 @@ struct SrpNavMesh::Impl
 
   float ZAt(uint32_t t, float u, float v, float w)
   {
-    return u * verts[tris[t].v[0]][2] + v * verts[tris[t].v[1]][2] +
-      w * verts[tris[t].v[2]][2];
+    return u * Vt(t, 0)[2] + v * Vt(t, 1)[2] + w * Vt(t, 2)[2];
   }
 
   std::optional<SrpNavZResult> Locate(uint32_t world, float x, float y,
@@ -397,6 +716,8 @@ struct SrpNavMesh::Impl
         best = SrpNavZResult{ z, t };
       }
     }
+    if (best)
+      meshes[best->tri >> 16].lastUse = clock;
     return best;
   }
 
@@ -409,8 +730,8 @@ struct SrpNavMesh::Impl
     V3 best{ 0, 0, 0 };
     float bestD = std::numeric_limits<float>::max();
     for (int k = 0; k < 3; ++k) {
-      const V3& a = verts[tris[t].v[k]];
-      const V3& b = verts[tris[t].v[(k + 1) % 3]];
+      const V3& a = Vt(t, k);
+      const V3& b = Vt(t, (k + 1) % 3);
       const float ex = b[0] - a[0], ey = b[1] - a[1];
       const float len2 = ex * ex + ey * ey;
       float s = len2 > 0 ? ((x - a[0]) * ex + (y - a[1]) * ey) / len2 : 0.f;
@@ -469,20 +790,20 @@ struct SrpNavMesh::Impl
   // outro navmesh, se ainda houver carga sobrando nesta busca).
   int64_t Neighbor(uint32_t t, int k, int& loadsLeft)
   {
-    const int32_t nb = tris[t].nb[k];
+    const uint32_t slot = t >> 16;
+    const int32_t nb = T(t).nb[k];
     if (nb >= 0)
-      return nb;
+      return Id(slot, uint32_t(nb));
     if (nb == -1)
       return -1;
-    const RawLink l = links[size_t(-(nb + 2))];
+    // cópia: LoadCell pode criar malhas (o deque não move, mas fica claro)
+    const RawLink l = meshes[slot].links[size_t(-(nb + 2))];
     auto m = meshByFormId.find(l.meshFormId);
     if (m == meshByFormId.end()) {
       auto c = cellOfMesh.find(l.meshFormId);
-      if (c == cellOfMesh.end()) {
-        tris[t].nb[k] = -1;
+      if (c == cellOfMesh.end())
         return -1;
-      }
-      if (loadsLeft <= 0 || loadedCells.count(c->second))
+      if (loadsLeft <= 0 || cells.count(c->second))
         return -1;
       --loadsLeft;
       LoadCell(c->second);
@@ -491,13 +812,9 @@ struct SrpNavMesh::Impl
         return -1;
     }
     const Mesh& mesh = meshes[m->second];
-    if (l.tri >= mesh.triCount) {
-      tris[t].nb[k] = -1;
+    if (l.tri >= mesh.tris.size())
       return -1;
-    }
-    const uint32_t r = mesh.triBase + l.tri;
-    tris[t].nb[k] = int32_t(r);
-    return r;
+    return Id(m->second, l.tri);
   }
 
   SrpNavPathResult FindPath(uint32_t world, const V3& from, const V3& to,
@@ -531,6 +848,10 @@ struct SrpNavMesh::Impl
       gp = n->p;
       gtri = n->tri;
     }
+    if (gtri != kNoTri && T(gtri).blk && gtri != stri) {
+      res.goalBlocked = true; // dentro de casa/objeto: vai até o mais perto
+      gtri = kNoTri;
+    }
 
     if (stri == gtri) {
       res.complete = true;
@@ -556,6 +877,7 @@ struct SrpNavMesh::Impl
     bool reached = false;
     int loadsLeft = 16;
     uint32_t expanded = 0;
+    uint32_t lastSlot = kNoTri;
     while (!open.empty() && expanded < maxExpand) {
       const uint32_t cur = open.top().second;
       open.pop();
@@ -564,6 +886,10 @@ struct SrpNavMesh::Impl
         continue;
       n.closed = true;
       ++expanded;
+      if ((cur >> 16) != lastSlot) {
+        lastSlot = cur >> 16;
+        meshes[lastSlot].lastUse = clock;
+      }
       const float h = Dist3(n.pos, gp);
       if (h < bestH) {
         bestH = h;
@@ -580,11 +906,14 @@ struct SrpNavMesh::Impl
         const int64_t nb = Neighbor(cur, k, loadsLeft);
         if (nb < 0)
           continue;
-        const V3& a = verts[tris[cur].v[k]];
-        const V3& b = verts[tris[cur].v[(k + 1) % 3]];
+        const Tri& nt = T(uint32_t(nb));
+        if (nt.blk)
+          continue; // objeto do SRP ou porta fechada
+        const V3& a = Vt(cur, k);
+        const V3& b = Vt(cur, (k + 1) % 3);
         const V3 mid{ (a[0] + b[0]) / 2, (a[1] + b[1]) / 2,
                       (a[2] + b[2]) / 2 };
-        const float mult = (tris[size_t(nb)].flags & kFlagWater) ? 3.f : 1.f;
+        const float mult = (nt.flags & kFlagWater) ? 3.f : 1.f;
         const float ng = curG + Dist3(curPos, mid) * mult;
         auto it = nodes.find(uint32_t(nb));
         if (it != nodes.end() && (it->second.closed || it->second.g <= ng))
@@ -606,13 +935,13 @@ struct SrpNavMesh::Impl
     std::vector<std::pair<V3, V3>> portals; // (esquerda, direita)
     portals.push_back({ sp, sp });
     for (const auto& [p, k] : chain) {
-      const V3& v0 = verts[tris[p].v[0]];
-      const V3& v1 = verts[tris[p].v[1]];
-      const V3& v2 = verts[tris[p].v[2]];
+      const V3& v0 = Vt(p, 0);
+      const V3& v1 = Vt(p, 1);
+      const V3& v2 = Vt(p, 2);
       const bool ccw =
         Cross2(v1[0] - v0[0], v1[1] - v0[1], v2[0] - v0[0], v2[1] - v0[1]) > 0;
-      const V3& a = verts[tris[p].v[k]];
-      const V3& b = verts[tris[p].v[(k + 1) % 3]];
+      const V3& a = Vt(p, k);
+      const V3& b = Vt(p, (k + 1) % 3);
       portals.push_back(ccw ? std::make_pair(b, a) : std::make_pair(a, b));
     }
     portals.push_back({ ep, ep });
@@ -662,6 +991,47 @@ struct SrpNavMesh::Impl
       res.points.push_back(res.points[0]);
     return res;
   }
+
+  // ---------- orçamento ----------
+  double NowMs() const
+  {
+    if (testNow >= 0)
+      return testNow;
+    return MsSince(t0Clock);
+  }
+
+  void Refill()
+  {
+    const double now = NowMs();
+    if (lastRefill < 0) {
+      lastRefill = now;
+      bud.leftExpand = bud.cfg.expandPerSec * bud.cfg.burstSec;
+      bud.leftMs = bud.cfg.msPerSec * bud.cfg.burstSec;
+      return;
+    }
+    const double dt = std::max(0.0, now - lastRefill) / 1000.0;
+    lastRefill = now;
+    bud.leftExpand = std::min(bud.cfg.expandPerSec * bud.cfg.burstSec,
+                              bud.leftExpand + bud.cfg.expandPerSec * dt);
+    bud.leftMs = std::min(bud.cfg.msPerSec * bud.cfg.burstSec,
+                          bud.leftMs + bud.cfg.msPerSec * dt);
+  }
+
+  void Spend(double ms, uint32_t expanded)
+  {
+    Refill();
+    bud.leftMs -= ms;
+    bud.leftExpand -= expanded;
+    bud.usedMsTotal += ms;
+    bud.usedExpandTotal += expanded;
+  }
+
+  // começo de cada pergunta pública
+  void Begin()
+  {
+    ++clock;
+    Maintain();
+  }
 };
 
 SrpNavMesh::SrpNavMesh(const espm::CombineBrowser* browser,
@@ -669,7 +1039,7 @@ SrpNavMesh::SrpNavMesh(const espm::CombineBrowser* browser,
   : pImpl(new Impl)
 {
   pImpl->br = browser;
-  pImpl->maxTriangles = maxTriangles;
+  pImpl->lim.maxTriangles = maxTriangles;
 }
 
 SrpNavMesh::~SrpNavMesh() = default;
@@ -683,16 +1053,23 @@ std::optional<SrpNavZResult> SrpNavMesh::NavZ(uint32_t worldOrCell, float x,
                                               float y, float zHint,
                                               float maxDz)
 {
+  const auto t0 = std::chrono::steady_clock::now();
   ++pImpl->st.zCalls;
+  pImpl->Begin();
   pImpl->EnsureAround(worldOrCell, x, y, 1);
-  return pImpl->Locate(worldOrCell, x, y, zHint, maxDz);
+  auto r = pImpl->Locate(worldOrCell, x, y, zHint, maxDz);
+  pImpl->Spend(MsSince(t0), 0);
+  return r;
 }
 
 std::optional<std::array<float, 3>> SrpNavMesh::Nearest(
   uint32_t worldOrCell, const std::array<float, 3>& p, float radius)
 {
+  const auto t0 = std::chrono::steady_clock::now();
+  pImpl->Begin();
   pImpl->EnsureIndex();
   auto h = pImpl->NearestHit(worldOrCell, p, radius);
+  pImpl->Spend(MsSince(t0), 0);
   if (!h)
     return std::nullopt;
   return h->p;
@@ -703,42 +1080,235 @@ SrpNavPathResult SrpNavMesh::FindPath(uint32_t worldOrCell,
                                       const std::array<float, 3>& to,
                                       uint32_t maxExpand)
 {
-  return pImpl->FindPath(worldOrCell, from, to, maxExpand);
+  const auto t0 = std::chrono::steady_clock::now();
+  auto& im = *pImpl;
+  bool limited = false;
+  if (im.bud.cfg.enforce) {
+    im.Refill();
+    if (im.bud.leftExpand < 1 || im.bud.leftMs <= 0) {
+      ++im.bud.deniedPaths;
+      SrpNavPathResult r;
+      r.budgetLimited = true;
+      return r;
+    }
+    if (double(maxExpand) > im.bud.leftExpand) {
+      maxExpand = std::max<uint32_t>(1, uint32_t(im.bud.leftExpand));
+      limited = true;
+      ++im.bud.limitedPaths;
+    }
+  }
+  im.Begin();
+  auto r = im.FindPath(worldOrCell, from, to, maxExpand);
+  r.budgetLimited = limited;
+  im.Spend(MsSince(t0), r.expanded);
+  return r;
 }
 
 SrpNavStats SrpNavMesh::GetStats() const
 {
-  SrpNavStats s = pImpl->st;
-  s.loadedCells = uint32_t(pImpl->loadedCells.size());
-  s.loadedMeshes = uint32_t(pImpl->meshes.size());
-  s.triangles = uint32_t(pImpl->tris.size());
-  s.vertices = uint32_t(pImpl->verts.size());
-  s.maxTriangles = pImpl->maxTriangles;
-  uint64_t bytes = pImpl->verts.capacity() * sizeof(V3) +
-    pImpl->tris.capacity() * sizeof(Impl::Tri) +
-    pImpl->links.capacity() * sizeof(RawLink) +
-    pImpl->meshes.capacity() * sizeof(Impl::Mesh);
-  for (const auto& [_, w] : pImpl->worlds)
-    for (const auto& [__, b] : w.buckets)
-      bytes += b.capacity() * sizeof(uint32_t) + 48;
+  const auto& im = *pImpl;
+  SrpNavStats s = im.st;
+  s.loadedCells = uint32_t(im.cells.size());
+  s.loadedMeshes = uint32_t(im.liveMeshes);
+  s.triangles = uint32_t(im.totTris);
+  s.vertices = uint32_t(im.totVerts);
+  s.maxTriangles = im.lim.maxTriangles;
+  s.maxBytes = im.lim.maxBytes;
+  uint64_t bytes = im.totBytes;
+  for (const auto& [_, w] : im.worlds)
+    bytes += w.buckets.size() * 48;
   s.bytes = bytes;
+  s.anchors = uint32_t(im.anchors.size());
+  s.blocks = uint32_t(im.boxes.size());
+  s.blockedTriangles = uint32_t(im.totBlocked);
+  s.closedDoors = uint32_t(im.closedDoors.size());
+  s.doorTriangles = uint32_t(im.totDoorTris);
   return s;
+}
+
+void SrpNavMesh::SetLimits(const SrpNavLimits& limits)
+{
+  SrpNavLimits l = limits;
+  l.lowWater = std::clamp(l.lowWater, 0.f, 1.f);
+  l.highWater = std::clamp(l.highWater, l.lowWater, 1.f);
+  l.keepRadiusCells = std::clamp(l.keepRadiusCells, 0, 8);
+  pImpl->lim = l;
+}
+
+SrpNavLimits SrpNavMesh::GetLimits() const
+{
+  return pImpl->lim;
+}
+
+void SrpNavMesh::SetAnchors(const std::vector<SrpNavAnchor>& anchors)
+{
+  pImpl->anchors = anchors;
+}
+
+uint32_t SrpNavMesh::Maintain()
+{
+  return pImpl->Maintain();
+}
+
+bool SrpNavMesh::IsCellLoaded(uint32_t worldOrCell, int16_t gx,
+                              int16_t gy) const
+{
+  return pImpl->cells.count(CellKey(worldOrCell, gx, gy)) > 0;
+}
+
+std::optional<std::pair<std::array<float, 3>, std::array<float, 3>>>
+SrpNavMesh::CellBounds(uint32_t worldOrCell, int16_t gx, int16_t gy)
+{
+  auto& im = *pImpl;
+  im.EnsureIndex();
+  const uint64_t key = CellKey(worldOrCell, gx, gy);
+  im.LoadCell(key);
+  auto c = im.cells.find(key);
+  if (c == im.cells.end() || c->second.slots.empty())
+    return std::nullopt;
+  V3 mn = im.meshes[c->second.slots[0]].bmin;
+  V3 mx = im.meshes[c->second.slots[0]].bmax;
+  for (uint32_t s : c->second.slots)
+    for (int k = 0; k < 3; ++k) {
+      mn[k] = std::min(mn[k], im.meshes[s].bmin[k]);
+      mx[k] = std::max(mx[k], im.meshes[s].bmax[k]);
+    }
+  return std::make_pair(mn, mx);
+}
+
+std::vector<uint32_t> SrpNavMesh::DoorsInCell(uint32_t worldOrCell, int16_t gx,
+                                              int16_t gy)
+{
+  auto& im = *pImpl;
+  im.EnsureIndex();
+  const uint64_t key = CellKey(worldOrCell, gx, gy);
+  im.LoadCell(key);
+  std::vector<uint32_t> out;
+  auto c = im.cells.find(key);
+  if (c == im.cells.end())
+    return out;
+  for (uint32_t s : c->second.slots)
+    for (const auto& d : im.meshes[s].doors)
+      out.push_back(d.doorRef);
+  std::sort(out.begin(), out.end());
+  out.erase(std::unique(out.begin(), out.end()), out.end());
+  return out;
+}
+
+uint32_t SrpNavMesh::Block(uint32_t worldOrCell,
+                           const std::array<float, 3>& min,
+                           const std::array<float, 3>& max)
+{
+  auto& im = *pImpl;
+  Impl::Box b;
+  b.id = im.nextBoxId++;
+  b.world = worldOrCell;
+  for (int k = 0; k < 3; ++k) {
+    b.mn[k] = std::min(min[k], max[k]);
+    b.mx[k] = std::max(min[k], max[k]);
+  }
+  im.boxes.push_back(b);
+  for (auto& m : im.meshes) {
+    if (!m.live || m.world != worldOrCell ||
+        !Impl::Overlap2(m.bmin, m.bmax, b.mn, b.mx))
+      continue;
+    for (auto& t : m.tris)
+      if (im.TriUnderBox(m, t, b))
+        im.SetBlk(m, t, uint8_t(t.blk | kBlkBox));
+  }
+  return b.id;
+}
+
+bool SrpNavMesh::Unblock(uint32_t blockId)
+{
+  auto& im = *pImpl;
+  auto it = std::find_if(im.boxes.begin(), im.boxes.end(),
+                         [&](const Impl::Box& b) { return b.id == blockId; });
+  if (it == im.boxes.end())
+    return false;
+  const Impl::Box b = *it;
+  im.boxes.erase(it);
+  for (auto& m : im.meshes) {
+    if (!m.live || m.world != b.world ||
+        !Impl::Overlap2(m.bmin, m.bmax, b.mn, b.mx))
+      continue;
+    for (auto& t : m.tris)
+      if ((t.blk & kBlkBox) && !im.BoxBlocks(m, t))
+        im.SetBlk(m, t, uint8_t(t.blk & ~kBlkBox));
+  }
+  return true;
+}
+
+uint32_t SrpNavMesh::SetDoorClosed(uint32_t doorRef, bool closed)
+{
+  auto& im = *pImpl;
+  if (closed)
+    im.closedDoors.insert(doorRef);
+  else
+    im.closedDoors.erase(doorRef);
+  uint32_t changed = 0;
+  for (auto& m : im.meshes) {
+    if (!m.live)
+      continue;
+    for (const auto& d : m.doors) {
+      if (d.doorRef != doorRef)
+        continue;
+      auto& t = m.tris[d.tri];
+      const uint8_t want = im.DoorClosedOn(m, d.tri)
+        ? uint8_t(t.blk | kBlkDoor)
+        : uint8_t(t.blk & ~kBlkDoor);
+      if (want != t.blk) {
+        im.SetBlk(m, t, want);
+        ++changed;
+      }
+    }
+  }
+  return changed;
+}
+
+void SrpNavMesh::SetBudget(const SrpNavBudgetConfig& cfg)
+{
+  auto& im = *pImpl;
+  im.Refill();
+  SrpNavBudgetConfig c = cfg;
+  c.expandPerSec = std::clamp(c.expandPerSec, 1.0, 1e9);
+  c.msPerSec = std::clamp(c.msPerSec, 0.01, 1000.0);
+  c.burstSec = std::clamp(c.burstSec, 0.01, 10.0);
+  im.bud.cfg = c;
+  im.bud.leftExpand = std::min(im.bud.leftExpand, c.expandPerSec * c.burstSec);
+  im.bud.leftMs = std::min(im.bud.leftMs, c.msPerSec * c.burstSec);
+}
+
+SrpNavBudgetState SrpNavMesh::GetBudget()
+{
+  pImpl->Refill();
+  return pImpl->bud;
+}
+
+void SrpNavMesh::SetNowForTest(double ms)
+{
+  pImpl->testNow = ms;
 }
 
 void SrpNavMesh::AddMesh(uint32_t worldOrCell, bool exterior, int16_t gx,
                          int16_t gy, uint32_t formId,
                          const std::vector<std::array<float, 3>>& verts,
                          const std::vector<RawTri>& tris,
-                         const std::vector<RawLink>& links)
+                         const std::vector<RawLink>& links,
+                         const std::vector<RawDoor>& doors)
 {
-  pImpl->EnsureIndex();
+  auto& im = *pImpl;
+  im.EnsureIndex();
   const uint64_t key =
     exterior ? CellKey(worldOrCell, gx, gy) : CellKey(worldOrCell, 0, 0);
-  pImpl->loadedCells.insert(key);
-  pImpl->cellOfMesh[formId] = key;
+  im.cellOfMesh[formId] = key;
   if (exterior)
-    pImpl->exteriorWorlds.insert(worldOrCell);
-  if (!pImpl->AddMeshInternal(worldOrCell, exterior, formId, verts, tris,
-                              links))
+    im.exteriorWorlds.insert(worldOrCell);
+  const int64_t slot = im.AddMeshInternal(worldOrCell, exterior, key, formId,
+                                          verts, tris, links, doors);
+  if (slot < 0)
     throw std::runtime_error("SrpNavMesh::AddMesh: malha inválida");
+  auto& cell = im.cells[key];
+  cell.slots.push_back(uint32_t(slot));
+  cell.lastUse = im.clock;
 }

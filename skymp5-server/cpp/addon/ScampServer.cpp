@@ -135,6 +135,11 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("srpNavZ", &ScampServer::SrpNavZNapi),
       InstanceMethod("srpNavPath", &ScampServer::SrpNavPathNapi),
       InstanceMethod("srpNavStats", &ScampServer::SrpNavStatsNapi),
+      InstanceMethod("srpNavConfig", &ScampServer::SrpNavConfigNapi),
+      InstanceMethod("srpNavBlock", &ScampServer::SrpNavBlockNapi),
+      InstanceMethod("srpNavUnblock", &ScampServer::SrpNavUnblockNapi),
+      InstanceMethod("srpNavDoor", &ScampServer::SrpNavDoorNapi),
+      InstanceMethod("srpNavBudget", &ScampServer::SrpNavBudgetNapi),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
       InstanceMethod("getIdFromDesc", &ScampServer::GetIdFromDesc),
       InstanceMethod("castSrpSpell", &ScampServer::CastSrpSpell),
@@ -1378,7 +1383,42 @@ SrpNavMesh& ScampServer::GetSrpNav()
     srpNav = std::make_unique<SrpNavMesh>(&partOne->GetEspm().GetBrowser(),
                                           kSrpNavMaxTriangles);
   }
+  SrpNavRefreshAnchors();
   return *srpNav;
+}
+
+// SRP 05/12 (fase 2-base): células perto de jogador conectado ou de bicho
+// guiado pelo servidor (srpServerDriven) nunca são descarregadas.
+void ScampServer::SrpNavRefreshAnchors()
+{
+  const auto now = std::chrono::steady_clock::now();
+  if (srpNavAnchorsValid && now - srpNavAnchorsAt < std::chrono::seconds(1))
+    return;
+  srpNavAnchorsValid = true;
+  srpNavAnchorsAt = now;
+  std::vector<SrpNavAnchor> anchors;
+  const auto& files = partOne->worldState.espmFiles;
+  auto add = [&](const MpObjectReference& ref) {
+    try {
+      const auto& p = ref.GetPos();
+      anchors.push_back({ ref.GetCellOrWorld().ToFormId(files), p.x, p.y });
+    } catch (const std::exception&) {
+    }
+  };
+  auto& ss = partOne->serverState;
+  for (Networking::UserId id = 0;
+       id <= ss.maxConnectedId && id < ss.userInfo.size(); ++id) {
+    if (!ss.IsConnected(id))
+      continue;
+    if (auto* actor = ss.ActorByUser(id))
+      add(*actor);
+  }
+  for (uint32_t formId : partOne->worldState.srpServerDriven) {
+    const auto& form = partOne->worldState.LookupFormByIdNoLoad(formId);
+    if (auto* ref = form ? form->AsObjectReference() : nullptr)
+      add(*ref);
+  }
+  srpNav->SetAnchors(anchors);
 }
 
 uint32_t ScampServer::SrpNavWorldId(const Napi::Value& v)
@@ -1443,7 +1483,7 @@ Napi::Value ScampServer::SrpNavPathNapi(const Napi::CallbackInfo& info)
       if (!std::isfinite(from[i]) || !std::isfinite(to[i]))
         throw std::runtime_error("srpNavPath: from/to must be finite");
     const auto r = GetSrpNav().FindPath(world, from, to, maxExpand);
-    if (!r.found)
+    if (!r.found && !r.budgetLimited)
       return info.Env().Null();
     auto out = Napi::Object::New(info.Env());
     auto pts = Napi::Array::New(info.Env(), r.points.size());
@@ -1457,6 +1497,8 @@ Napi::Value ScampServer::SrpNavPathNapi(const Napi::CallbackInfo& info)
     out.Set("complete", Napi::Boolean::New(info.Env(), r.complete));
     out.Set("goalOnMesh", Napi::Boolean::New(info.Env(), r.goalOnMesh));
     out.Set("expanded", Napi::Number::New(info.Env(), r.expanded));
+    out.Set("budgetLimited", Napi::Boolean::New(info.Env(), r.budgetLimited));
+    out.Set("goalBlocked", Napi::Boolean::New(info.Env(), r.goalBlocked));
     return out;
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
@@ -1490,7 +1532,146 @@ Napi::Value ScampServer::SrpNavStatsNapi(const Napi::CallbackInfo& info)
     n("zCalls", static_cast<double>(s.zCalls));
     n("pathCalls", static_cast<double>(s.pathCalls));
     n("pathExpanded", static_cast<double>(s.pathExpanded));
+    n("maxBytes", static_cast<double>(s.maxBytes));
+    n("loadedCellsTotal", static_cast<double>(s.loadedCellsTotal));
+    n("unloadedCells", static_cast<double>(s.unloadedCells));
+    n("unloadedTriangles", static_cast<double>(s.unloadedTriangles));
+    n("unloadPasses", s.unloadPasses);
+    n("unloadMs", s.unloadMs);
+    n("protectedCells", s.protectedCells);
+    n("anchors", s.anchors);
+    n("blocks", s.blocks);
+    n("blockedTriangles", s.blockedTriangles);
+    n("closedDoors", s.closedDoors);
+    n("doorTriangles", s.doorTriangles);
     return o;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// SRP 05/12 (fase 2-base): navmesh para bicho do servidor no mapa todo.
+// mp.srpNavConfig({maxTriangles, maxBytes, keepRadiusCells, highWater,
+//   lowWater}?) -> os limites em uso
+// mp.srpNavBlock(world, [minX,minY,minZ], [maxX,maxY,maxZ]) -> id
+// mp.srpNavUnblock(id) -> boolean
+// mp.srpNavDoor(doorRefId, fechada) -> triângulos carregados que mudaram
+// mp.srpNavBudget({expandPerSec, msPerSec, burstSec, enforce}?) -> balde
+Napi::Value ScampServer::SrpNavConfigNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    auto& nav = GetSrpNav();
+    if (info.Length() > 0 && info[0].IsObject()) {
+      const auto o = info[0].As<Napi::Object>();
+      auto l = nav.GetLimits();
+      auto num = [&](const char* k, double& out) {
+        const auto v = o.Get(k);
+        if (v.IsNumber() && std::isfinite(v.As<Napi::Number>().DoubleValue()))
+          out = v.As<Napi::Number>().DoubleValue();
+      };
+      double maxTri = l.maxTriangles, maxBytes = double(l.maxBytes),
+             keep = l.keepRadiusCells, hi = l.highWater, lo = l.lowWater;
+      num("maxTriangles", maxTri);
+      num("maxBytes", maxBytes);
+      num("keepRadiusCells", keep);
+      num("highWater", hi);
+      num("lowWater", lo);
+      l.maxTriangles = uint32_t(std::clamp(maxTri, 1000.0, 20000000.0));
+      l.maxBytes = uint64_t(std::clamp(maxBytes, 1e6, 4e9));
+      l.keepRadiusCells = int(std::clamp(keep, 0.0, 8.0));
+      l.highWater = float(hi);
+      l.lowWater = float(lo);
+      nav.SetLimits(l);
+    }
+    const auto l = nav.GetLimits();
+    auto out = Napi::Object::New(info.Env());
+    out.Set("maxTriangles", Napi::Number::New(info.Env(), l.maxTriangles));
+    out.Set("maxBytes",
+            Napi::Number::New(info.Env(), static_cast<double>(l.maxBytes)));
+    out.Set("keepRadiusCells",
+            Napi::Number::New(info.Env(), l.keepRadiusCells));
+    out.Set("highWater", Napi::Number::New(info.Env(), l.highWater));
+    out.Set("lowWater", Napi::Number::New(info.Env(), l.lowWater));
+    return out;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpNavBlockNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const uint32_t world = SrpNavWorldId(info[0]);
+    const auto a = NapiHelper::ExtractNiPoint3(info[1], "min");
+    const auto b = NapiHelper::ExtractNiPoint3(info[2], "max");
+    const std::array<float, 3> mn{ a[0], a[1], a[2] }, mx{ b[0], b[1], b[2] };
+    for (int i = 0; i < 3; ++i)
+      if (!std::isfinite(mn[i]) || !std::isfinite(mx[i]))
+        throw std::runtime_error("srpNavBlock: min/max must be finite");
+    return Napi::Number::New(info.Env(), GetSrpNav().Block(world, mn, mx));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpNavUnblockNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "id");
+    return Napi::Boolean::New(info.Env(), GetSrpNav().Unblock(id));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpNavDoorNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto ref = NapiHelper::ExtractUInt32(info[0], "doorRefId");
+    const bool closed = NapiHelper::ExtractBoolean(info[1], "closed");
+    return Napi::Number::New(info.Env(),
+                             GetSrpNav().SetDoorClosed(ref, closed));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpNavBudgetNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    auto& nav = GetSrpNav();
+    if (info.Length() > 0 && info[0].IsObject()) {
+      const auto o = info[0].As<Napi::Object>();
+      auto c = nav.GetBudget().cfg;
+      auto num = [&](const char* k, double& out) {
+        const auto v = o.Get(k);
+        if (v.IsNumber() && std::isfinite(v.As<Napi::Number>().DoubleValue()))
+          out = v.As<Napi::Number>().DoubleValue();
+      };
+      num("expandPerSec", c.expandPerSec);
+      num("msPerSec", c.msPerSec);
+      num("burstSec", c.burstSec);
+      const auto e = o.Get("enforce");
+      if (e.IsBoolean())
+        c.enforce = e.As<Napi::Boolean>().Value();
+      nav.SetBudget(c);
+    }
+    const auto b = nav.GetBudget();
+    auto out = Napi::Object::New(info.Env());
+    auto n = [&](const char* k, double v) {
+      out.Set(k, Napi::Number::New(info.Env(), v));
+    };
+    n("expandPerSec", b.cfg.expandPerSec);
+    n("msPerSec", b.cfg.msPerSec);
+    n("burstSec", b.cfg.burstSec);
+    out.Set("enforce", Napi::Boolean::New(info.Env(), b.cfg.enforce));
+    n("leftExpand", b.leftExpand);
+    n("leftMs", b.leftMs);
+    n("usedExpandTotal", static_cast<double>(b.usedExpandTotal));
+    n("usedMsTotal", b.usedMsTotal);
+    n("limitedPaths", static_cast<double>(b.limitedPaths));
+    n("deniedPaths", static_cast<double>(b.deniedPaths));
+    return out;
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

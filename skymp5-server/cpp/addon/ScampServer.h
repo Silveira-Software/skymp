@@ -7,6 +7,7 @@
 #include "ScampServerListener.h"
 #include "SrpNavMesh.h"
 
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
@@ -73,6 +74,11 @@ public:
   Napi::Value SrpNavZNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavPathNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavStatsNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavConfigNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavBlockNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavUnblockNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavDoorNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavBudgetNapi(const Napi::CallbackInfo& info);
   Napi::Value GetEspmLoadOrder(const Napi::CallbackInfo& info);
   Napi::Value GetDescFromId(const Napi::CallbackInfo& info);
   Napi::Value GetIdFromDesc(const Napi::CallbackInfo& info);
@@ -126,9 +132,12 @@ public:
 private:
   SrpNavMesh& GetSrpNav();
   uint32_t SrpNavWorldId(const Napi::Value& v);
+  void SrpNavRefreshAnchors();
 
   std::shared_ptr<PartOne> partOne;
   std::unique_ptr<SrpNavMesh> srpNav; // SRP 05/12: navmesh (IA do servidor)
+  bool srpNavAnchorsValid = false;
+  std::chrono::steady_clock::time_point srpNavAnchorsAt;
   std::shared_ptr<Networking::IServer> server;
   std::shared_ptr<Networking::MockServer> serverMock;
   std::shared_ptr<ScampServerListener> listener;
