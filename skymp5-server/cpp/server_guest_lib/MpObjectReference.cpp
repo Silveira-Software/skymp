@@ -784,6 +784,21 @@ void MpObjectReference::UpdateHoster(uint32_t newHosterId)
   }
 }
 
+void MpObjectReference::UpdateHosterConnectedOnly(uint32_t newHosterId)
+{
+  auto hostedMsg = CreatePropertyMessage_(this, "isHostedByOther", "true");
+  auto notHostedMsg = CreatePropertyMessage_(this, "isHostedByOther", "false");
+  for (auto listener : this->GetActorListeners()) {
+    if (!listener || listener->GetUserId() == Networking::InvalidUserId)
+      continue;
+    if (newHosterId != 0 && newHosterId != listener->GetFormId()) {
+      listener->SendToUser(hostedMsg, true);
+    } else {
+      listener->SendToUser(notHostedMsg, true);
+    }
+  }
+}
+
 void MpObjectReference::SetPropertyValueDump(const std::string& propertyName,
                                              const std::string& valueDump,
                                              bool isVisibleByOwner,
