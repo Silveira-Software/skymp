@@ -7,9 +7,9 @@
 #include "MpForm.h"
 #include "MpObjectReference.h"
 #include "NiPoint3.h"
+#include "PartOneListener.h"
 #include "SrpCollision.h"
 #include "SrpOriginalImpact.h"
-#include "PartOneListener.h"
 #include "condition_functions/ConditionFunctionMap.h"
 #include "libespm/Loader.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -102,7 +102,8 @@ public:
   void ConfigureSrpNpcAdmission(const nlohmann::json& config);
   nlohmann::json InspectSrpNpcAdmission() const;
   bool IsSrpOriginalControlled(uint32_t formId);
-  void CheckSrpNpcMovement(uint32_t formId,const FormDesc& location,const NiPoint3& pos);
+  void CheckSrpNpcMovement(uint32_t formId, const FormDesc& location,
+                           const NiPoint3& pos);
   std::vector<uint32_t> GetLoadedActors(uint32_t modIndex) const;
   void ReleaseSrpNpcAdmission(uint32_t formId);
   void RetainSrpNpcTombstone(const MpChangeForm& image);
@@ -120,14 +121,17 @@ public:
   }
   std::shared_ptr<const SrpCombatBalance> srpCombatBalance;
   bool IsSrpExteriorOriginal(uint32_t formId) const;
-  std::optional<float> SrpExteriorOriginalRespawnSeconds(uint32_t formId) const;
+  std::optional<float> SrpExteriorOriginalRespawnSeconds(
+    uint32_t formId) const;
   bool SrpNpcDeathToListeners() const;
   void TickSrpNpcLiveUnload();
-  bool CanSrpNpcHost(const MpObjectReference& remote, const MpActor& host) const;
+  bool CanSrpNpcHost(const MpObjectReference& remote,
+                     const MpActor& host) const;
   bool IsSrpNpcSuspending(uint32_t formId) const;
   void NotifySrpNpcConnection(uint32_t userId, bool connected);
-  void InstallSrpCollisionScene(std::shared_ptr<const SrpCollision::Scene> scene,
-                                const nlohmann::json& config = {});
+  void InstallSrpCollisionScene(
+    std::shared_ptr<const SrpCollision::Scene> scene,
+    const nlohmann::json& config = {});
   std::shared_ptr<const SrpCollision::Scene> GetSrpCollisionScene() const;
   std::optional<SrpOriginalImpact::Frame> CaptureSrpOriginalImpactFrame(
     const MpActor& attacker, const MpActor& target);
@@ -294,7 +298,8 @@ public:
   std::shared_ptr<spdlog::logger> logger;
   std::vector<std::shared_ptr<PartOneListener>> listeners;
   std::unordered_map<uint32_t, uint32_t> hosters;
-  // SRP 04/12: atores guiados pelo servidor (SrpServerAi). Nenhum cliente hospeda.
+  // SRP 04/12: atores guiados pelo servidor (SrpServerAi). Nenhum cliente
+  // hospeda.
   std::unordered_set<uint32_t> srpServerDriven;
   std::unordered_map<uint32_t, std::map<uint32_t, float>>
     activationChildsByActivationParent;
@@ -337,8 +342,9 @@ private:
                          const std::vector<const MpActor*>& observers) const;
   bool SrpNpcCanSuspend(const MpActor& actor);
   void ReleaseSrpNpcHost(uint32_t formId);
-  std::string SrpNpcRegion(const FormDesc& location,const NiPoint3& pos) const;
-  std::string SrpNpcSource(uint32_t formId,uint32_t baseId) const;
+  std::string SrpNpcRegion(const FormDesc& location,
+                           const NiPoint3& pos) const;
+  std::string SrpNpcSource(uint32_t formId, uint32_t baseId) const;
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,

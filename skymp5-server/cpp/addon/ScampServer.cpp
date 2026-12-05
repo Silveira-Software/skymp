@@ -1,10 +1,10 @@
 #include "ScampServer.h"
 #include "SrpActorModifiers.h"
-#include "SrpOriginalReference.h"
-#include "SrpOriginalLifecycle.h"
-#include "SrpOriginalEncounter.h"
 #include "SrpCollisionLoader.h"
+#include "SrpOriginalEncounter.h"
 #include "SrpOriginalImpact.h"
+#include "SrpOriginalLifecycle.h"
+#include "SrpOriginalReference.h"
 #include "SrpServerAi.h"
 
 #include "AtomicActorSpawnV16.h"
@@ -127,7 +127,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
                      &ScampServer::GetNeighborsByPosition),
       InstanceMethod("getAllForms", &ScampServer::GetAllForms),
       InstanceMethod("getLoadedActors", &ScampServer::GetLoadedActors),
-      InstanceMethod("inspectSrpNpcAdmission", &ScampServer::InspectSrpNpcAdmission),
+      InstanceMethod("inspectSrpNpcAdmission",
+                     &ScampServer::InspectSrpNpcAdmission),
       InstanceMethod("srpServerDrive", &ScampServer::SrpServerDriveNapi),
       InstanceMethod("srpServerMove", &ScampServer::SrpServerMoveNapi),
       InstanceMethod("srpServerAnim", &ScampServer::SrpServerAnimNapi),
@@ -136,15 +137,24 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("castSrpSpell", &ScampServer::CastSrpSpell),
       InstanceMethod("inspectSrpSpell", &ScampServer::InspectSrpSpell),
       InstanceMethod("inspectSrpCast", &ScampServer::InspectSrpCast),
-      InstanceMethod("adoptSrpOriginalActor", &ScampServer::AdoptSrpOriginalActor),
-      InstanceMethod("inspectSrpOriginalActor", &ScampServer::InspectSrpOriginalActor),
-      InstanceMethod("captureSrpOriginalEncounter", &ScampServer::CaptureSrpOriginalEncounter),
-      InstanceMethod("applySrpOriginalStats", &ScampServer::ApplySrpOriginalStats),
-      InstanceMethod("beginSrpOriginalImpact", &ScampServer::BeginSrpOriginalImpact),
-      InstanceMethod("applySrpOriginalImpact", &ScampServer::ApplySrpOriginalImpact),
-      InstanceMethod("cancelSrpOriginalImpact", &ScampServer::CancelSrpOriginalImpact),
-      InstanceMethod("inspectSrpOriginalImpact", &ScampServer::InspectSrpOriginalImpact),
-      InstanceMethod("runChangeFormTransaction", &ScampServer::RunChangeFormTransaction),
+      InstanceMethod("adoptSrpOriginalActor",
+                     &ScampServer::AdoptSrpOriginalActor),
+      InstanceMethod("inspectSrpOriginalActor",
+                     &ScampServer::InspectSrpOriginalActor),
+      InstanceMethod("captureSrpOriginalEncounter",
+                     &ScampServer::CaptureSrpOriginalEncounter),
+      InstanceMethod("applySrpOriginalStats",
+                     &ScampServer::ApplySrpOriginalStats),
+      InstanceMethod("beginSrpOriginalImpact",
+                     &ScampServer::BeginSrpOriginalImpact),
+      InstanceMethod("applySrpOriginalImpact",
+                     &ScampServer::ApplySrpOriginalImpact),
+      InstanceMethod("cancelSrpOriginalImpact",
+                     &ScampServer::CancelSrpOriginalImpact),
+      InstanceMethod("inspectSrpOriginalImpact",
+                     &ScampServer::InspectSrpOriginalImpact),
+      InstanceMethod("runChangeFormTransaction",
+                     &ScampServer::RunChangeFormTransaction),
       InstanceMethod("getChangeFormGeneration",
                      &ScampServer::GetChangeFormGeneration),
       InstanceMethod("isChangeFormSaved", &ScampServer::IsChangeFormSaved),
@@ -420,17 +430,24 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       ScriptStorageFactory::Create(serverSettings));
 
     partOne->AttachEspm(espm);
-    if(serverSettings.contains("srpNpcAdmissionV1"))
-      partOne->worldState.ConfigureSrpNpcAdmission(serverSettings.at("srpNpcAdmissionV1"));
+    if (serverSettings.contains("srpNpcAdmissionV1"))
+      partOne->worldState.ConfigureSrpNpcAdmission(
+        serverSettings.at("srpNpcAdmissionV1"));
     if (serverSettings.contains("srpNpcLiveUnloadV1"))
-      partOne->worldState.ConfigureSrpNpcLiveUnload(serverSettings.at("srpNpcLiveUnloadV1"));
+      partOne->worldState.ConfigureSrpNpcLiveUnload(
+        serverSettings.at("srpNpcLiveUnloadV1"));
     if (serverSettings.contains("srpExteriorOriginalsV1"))
-      partOne->worldState.ConfigureSrpExteriorOriginals(serverSettings.at("srpExteriorOriginalsV1"));
+      partOne->worldState.ConfigureSrpExteriorOriginals(
+        serverSettings.at("srpExteriorOriginalsV1"));
     if (serverSettings.contains("srpCombatBalanceV1"))
-      partOne->worldState.ConfigureSrpCombatBalance(serverSettings.at("srpCombatBalanceV1"));
-    if (serverSettings.contains("srpCollisionV1") && serverSettings.at("srpCollisionV1").value("enabled", false)) {
+      partOne->worldState.ConfigureSrpCombatBalance(
+        serverSettings.at("srpCombatBalanceV1"));
+    if (serverSettings.contains("srpCollisionV1") &&
+        serverSettings.at("srpCollisionV1").value("enabled", false)) {
       partOne->worldState.InstallSrpCollisionScene(
-        SrpCollision::LoadServerScene(serverSettings.at("srpCollisionV1"), pluginPaths).scene,
+        SrpCollision::LoadServerScene(serverSettings.at("srpCollisionV1"),
+                                      pluginPaths)
+          .scene,
         serverSettings.at("srpCollisionV1"));
     }
     partOne->animationSystem.Init(&partOne->worldState);
@@ -1119,8 +1136,9 @@ Napi::Value ScampServer::PlaceActorAtV16(const Napi::CallbackInfo& info)
       NapiHelper::ExtractString(info[1], "worldOrCellDesc"));
     const auto pos = NapiHelper::ExtractNiPoint3(info[2], "position");
     const auto rot = NapiHelper::ExtractNiPoint3(info[3], "rotation");
-    const auto id = PlaceActorAtV16Native(*partOne, baseId,
-      world.ToFormId(partOne->worldState.espmFiles), pos, rot);
+    const auto id = PlaceActorAtV16Native(
+      *partOne, baseId, world.ToFormId(partOne->worldState.espmFiles), pos,
+      rot);
     return Napi::Number::New(info.Env(), id);
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
@@ -1273,8 +1291,9 @@ Napi::Value ScampServer::GetLoadedActors(const Napi::CallbackInfo& info)
   }
 }
 // SRP 04/12: IA do servidor (protótipo). mp.srpServerDrive(id, on),
-// mp.srpServerMove(id, {pos, rot, direction?, speed?, runMode?, isInJumpState?,
-// isWeapDrawn?, healthPercentage?, lookAt?}), mp.srpServerAnim(id, name).
+// mp.srpServerMove(id, {pos, rot, direction?, speed?, runMode?,
+// isInJumpState?, isWeapDrawn?, healthPercentage?, lookAt?}),
+// mp.srpServerAnim(id, name).
 Napi::Value ScampServer::SrpServerDriveNapi(const Napi::CallbackInfo& info)
 {
   try {
@@ -1444,9 +1463,9 @@ Napi::Value ScampServer::IsChangeFormSaved(const Napi::CallbackInfo& info)
     if (gen <= 0) {
       return Napi::Boolean::New(info.Env(), false);
     }
-    return Napi::Boolean::New(
-      info.Env(),
-      partOne->worldState.IsChangeFormSaved(formId, static_cast<uint64_t>(gen)));
+    return Napi::Boolean::New(info.Env(),
+                              partOne->worldState.IsChangeFormSaved(
+                                formId, static_cast<uint64_t>(gen)));
   } catch (std::exception& e) {
     throw Napi::Error::New(info.Env(), std::string(e.what()));
   }
@@ -1906,16 +1925,19 @@ bool ScampServer::IsGameModeInsideDeathEventHandler(
   return true;
 }
 
-Napi::Value ScampServer::RunChangeFormTransaction(const Napi::CallbackInfo& info)
+Napi::Value ScampServer::RunChangeFormTransaction(
+  const Napi::CallbackInfo& info)
 {
   auto env = info.Env();
   try {
     const auto formId = NapiHelper::ExtractUInt32(info[0], "formId");
-    if (!info[1].IsFunction()) throw std::runtime_error("transaction_callback_required");
+    if (!info[1].IsFunction())
+      throw std::runtime_error("transaction_callback_required");
     auto& actor = partOne->worldState.GetFormAt<MpActor>(formId);
     const bool accepted = actor.RunChangeFormTransaction([&] {
       auto value = info[1].As<Napi::Function>().Call({});
-      if (env.IsExceptionPending()) return false;
+      if (env.IsExceptionPending())
+        return false;
       return value.IsBoolean() && value.As<Napi::Boolean>().Value();
     });
     return Napi::Boolean::New(env, accepted);
@@ -1925,53 +1947,109 @@ Napi::Value ScampServer::RunChangeFormTransaction(const Napi::CallbackInfo& info
   }
 }
 
-
 Napi::Value ScampServer::CastSrpSpell(const Napi::CallbackInfo& info)
 {
- const auto env=info.Env();try{
-  const auto user=NapiHelper::ExtractUInt32(info[0],"userId");const auto spell=NapiHelper::ExtractUInt32(info[1],"spell");
-  if(user>=65535)throw std::runtime_error("SRP_SPELL_USER_INVALID");
-  auto* caster=partOne->serverState.ActorByUser(user);if(!caster)throw std::runtime_error("SRP_SPELL_USER_NOT_ATTACHED");
-  const auto opId=info[2].As<Napi::String>().Utf8Value(),character=info[3].As<Napi::String>().Utf8Value();
-  const auto fields=caster->GetDynamicFields().GetAsJson();
-  if(character.empty()||fields.value("srpActiveCharacterId",std::string())!=character)throw std::runtime_error("SRP_SPELL_CHARACTER_MISMATCH");
-  const bool query=info.Length()>4&&info[4].IsBoolean()&&info[4].As<Napi::Boolean>().Value();
-  auto receipt=SrpActorModifiers::SpellReceipt(*caster,opId);
-  if(!query&&receipt.is_null())throw std::runtime_error("SRP_SPELL_ENGINE_AND_FINAL_COST_AUTHORITY_UNAVAILABLE");
-  if(!query&&!receipt.is_null())receipt["duplicate"]=true;
-  if(!receipt.is_null()&&receipt.at("source")!=FormDesc::FromFormId(spell,partOne->worldState.espmFiles).ToString())throw std::runtime_error("SRP_SPELL_OPERATION_EQUIVOCATION");
-  const auto generation=partOne->worldState.GetChangeFormGeneration(caster->GetFormId());
-  return NapiHelper::ParseJson(env,nlohmann::json{{"receipt",receipt},{"generation",generation},{"saved",partOne->worldState.IsChangeFormSaved(caster->GetFormId(),generation)}}.dump());
- }catch(const std::exception& e){Napi::Error::New(env,e.what()).ThrowAsJavaScriptException();return env.Undefined();}
+  const auto env = info.Env();
+  try {
+    const auto user = NapiHelper::ExtractUInt32(info[0], "userId");
+    const auto spell = NapiHelper::ExtractUInt32(info[1], "spell");
+    if (user >= 65535)
+      throw std::runtime_error("SRP_SPELL_USER_INVALID");
+    auto* caster = partOne->serverState.ActorByUser(user);
+    if (!caster)
+      throw std::runtime_error("SRP_SPELL_USER_NOT_ATTACHED");
+    const auto opId = info[2].As<Napi::String>().Utf8Value(),
+               character = info[3].As<Napi::String>().Utf8Value();
+    const auto fields = caster->GetDynamicFields().GetAsJson();
+    if (character.empty() ||
+        fields.value("srpActiveCharacterId", std::string()) != character)
+      throw std::runtime_error("SRP_SPELL_CHARACTER_MISMATCH");
+    const bool query = info.Length() > 4 && info[4].IsBoolean() &&
+      info[4].As<Napi::Boolean>().Value();
+    auto receipt = SrpActorModifiers::SpellReceipt(*caster, opId);
+    if (!query && receipt.is_null())
+      throw std::runtime_error(
+        "SRP_SPELL_ENGINE_AND_FINAL_COST_AUTHORITY_UNAVAILABLE");
+    if (!query && !receipt.is_null())
+      receipt["duplicate"] = true;
+    if (!receipt.is_null() &&
+        receipt.at("source") !=
+          FormDesc::FromFormId(spell, partOne->worldState.espmFiles)
+            .ToString())
+      throw std::runtime_error("SRP_SPELL_OPERATION_EQUIVOCATION");
+    const auto generation =
+      partOne->worldState.GetChangeFormGeneration(caster->GetFormId());
+    return NapiHelper::ParseJson(
+      env,
+      nlohmann::json{ { "receipt", receipt },
+                      { "generation", generation },
+                      { "saved",
+                        partOne->worldState.IsChangeFormSaved(
+                          caster->GetFormId(), generation) } }
+        .dump());
+  } catch (const std::exception& e) {
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
 }
 
 Napi::Value ScampServer::InspectSrpSpell(const Napi::CallbackInfo& info)
 {
- const auto env=info.Env();try{
-  const auto user=NapiHelper::ExtractUInt32(info[0],"userId"),spell=NapiHelper::ExtractUInt32(info[1],"spell");
-  if(user>=65535)throw std::runtime_error("SRP_SPELL_USER_INVALID");
-  auto* actor=partOne->serverState.ActorByUser(user);if(!actor)throw std::runtime_error("SRP_SPELL_USER_NOT_ATTACHED");
-  const auto character=info[2].As<Napi::String>().Utf8Value();
-  if(character.empty()||actor->GetDynamicFields().GetAsJson().value("srpActiveCharacterId",std::string())!=character)throw std::runtime_error("SRP_SPELL_CHARACTER_MISMATCH");
-  const bool dual=info.Length()>3&&info[3].IsBoolean()&&info[3].As<Napi::Boolean>().Value();
-  return NapiHelper::ParseJson(env,SrpActorModifiers::SpellAuthority(*actor,spell,dual).dump());
- }catch(const std::exception& e){Napi::Error::New(env,e.what()).ThrowAsJavaScriptException();return env.Undefined();}
+  const auto env = info.Env();
+  try {
+    const auto user = NapiHelper::ExtractUInt32(info[0], "userId"),
+               spell = NapiHelper::ExtractUInt32(info[1], "spell");
+    if (user >= 65535)
+      throw std::runtime_error("SRP_SPELL_USER_INVALID");
+    auto* actor = partOne->serverState.ActorByUser(user);
+    if (!actor)
+      throw std::runtime_error("SRP_SPELL_USER_NOT_ATTACHED");
+    const auto character = info[2].As<Napi::String>().Utf8Value();
+    if (character.empty() ||
+        actor->GetDynamicFields().GetAsJson().value(
+          "srpActiveCharacterId", std::string()) != character)
+      throw std::runtime_error("SRP_SPELL_CHARACTER_MISMATCH");
+    const bool dual = info.Length() > 3 && info[3].IsBoolean() &&
+      info[3].As<Napi::Boolean>().Value();
+    return NapiHelper::ParseJson(
+      env, SrpActorModifiers::SpellAuthority(*actor, spell, dual).dump());
+  } catch (const std::exception& e) {
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
 }
 
 Napi::Value ScampServer::InspectSrpCast(const Napi::CallbackInfo& info)
 {
- const auto env=info.Env();try{
-  const auto user=NapiHelper::ExtractUInt32(info[0],"userId"),spell=NapiHelper::ExtractUInt32(info[1],"spell"),targetId=NapiHelper::ExtractUInt32(info[3],"target");
-  if(user>=65535)throw std::runtime_error("SRP_SPELL_USER_INVALID");
-  auto* caster=partOne->serverState.ActorByUser(user);if(!caster)throw std::runtime_error("SRP_SPELL_USER_NOT_ATTACHED");
-  const auto character=info[2].As<Napi::String>().Utf8Value();
-  if(character.empty()||caster->GetDynamicFields().GetAsJson().value("srpActiveCharacterId",std::string())!=character)throw std::runtime_error("SRP_SPELL_CHARACTER_MISMATCH");
-  auto form=partOne->worldState.LookupFormByIdNoLoad(targetId);auto* target=form?form->AsActor():nullptr;
-  const bool dual=info.Length()>4&&info[4].IsBoolean()&&info[4].As<Napi::Boolean>().Value();
-  auto report=SrpActorModifiers::CastPreflight(*caster,spell,target,dual);
-  report["authenticatedUser"]=user;report["targetConnected"]=target&&partOne->serverState.UserByActor(target)!=Networking::InvalidUserId;
-  return NapiHelper::ParseJson(env,report.dump());
- }catch(const std::exception& e){Napi::Error::New(env,e.what()).ThrowAsJavaScriptException();return env.Undefined();}
+  const auto env = info.Env();
+  try {
+    const auto user = NapiHelper::ExtractUInt32(info[0], "userId"),
+               spell = NapiHelper::ExtractUInt32(info[1], "spell"),
+               targetId = NapiHelper::ExtractUInt32(info[3], "target");
+    if (user >= 65535)
+      throw std::runtime_error("SRP_SPELL_USER_INVALID");
+    auto* caster = partOne->serverState.ActorByUser(user);
+    if (!caster)
+      throw std::runtime_error("SRP_SPELL_USER_NOT_ATTACHED");
+    const auto character = info[2].As<Napi::String>().Utf8Value();
+    if (character.empty() ||
+        caster->GetDynamicFields().GetAsJson().value(
+          "srpActiveCharacterId", std::string()) != character)
+      throw std::runtime_error("SRP_SPELL_CHARACTER_MISMATCH");
+    auto form = partOne->worldState.LookupFormByIdNoLoad(targetId);
+    auto* target = form ? form->AsActor() : nullptr;
+    const bool dual = info.Length() > 4 && info[4].IsBoolean() &&
+      info[4].As<Napi::Boolean>().Value();
+    auto report =
+      SrpActorModifiers::CastPreflight(*caster, spell, target, dual);
+    report["authenticatedUser"] = user;
+    report["targetConnected"] = target &&
+      partOne->serverState.UserByActor(target) != Networking::InvalidUserId;
+    return NapiHelper::ParseJson(env, report.dump());
+  } catch (const std::exception& e) {
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
+  }
 }
 
 Napi::Value ScampServer::AdoptSrpOriginalActor(const Napi::CallbackInfo& info)
@@ -1981,65 +2059,83 @@ Napi::Value ScampServer::AdoptSrpOriginalActor(const Napi::CallbackInfo& info)
     const auto id = NapiHelper::ExtractUInt32(info[0], "reference");
     auto form = partOne->worldState.LookupFormByIdNoLoad(id);
     auto* actor = form ? form->AsActor() : nullptr;
-    if (!actor) throw std::runtime_error("SRP_ORIGINAL_LOADED_ACTOR_REQUIRED");
+    if (!actor)
+      throw std::runtime_error("SRP_ORIGINAL_LOADED_ACTOR_REQUIRED");
     if (partOne->serverState.UserByActor(actor) != Networking::InvalidUserId)
       throw std::runtime_error("SRP_ORIGINAL_PLAYER_FORBIDDEN");
-    const auto policy = nlohmann::json::parse(NapiHelper::Stringify(env, info[1]));
-    return NapiHelper::ParseJson(env, SrpOriginalReference::Adopt(*actor, policy).dump());
+    const auto policy =
+      nlohmann::json::parse(NapiHelper::Stringify(env, info[1]));
+    return NapiHelper::ParseJson(
+      env, SrpOriginalReference::Adopt(*actor, policy).dump());
   } catch (const std::exception& e) {
     Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();
   }
 }
 
-Napi::Value ScampServer::InspectSrpOriginalActor(const Napi::CallbackInfo& info)
+Napi::Value ScampServer::InspectSrpOriginalActor(
+  const Napi::CallbackInfo& info)
 {
-  const auto env=info.Env();
-  try{
-    const auto id=NapiHelper::ExtractUInt32(info[0],"reference");
-    auto form=partOne->worldState.LookupFormByIdNoLoad(id);
-    auto* actor=form?form->AsActor():nullptr;
-    if(!actor)throw std::runtime_error("SRP_ORIGINAL_LOADED_ACTOR_REQUIRED");
-    return NapiHelper::ParseJson(env,SrpOriginalLifecycle::Inspect(*actor).dump());
-  }catch(const std::exception& e){
-    Napi::Error::New(env,e.what()).ThrowAsJavaScriptException();return env.Undefined();
+  const auto env = info.Env();
+  try {
+    const auto id = NapiHelper::ExtractUInt32(info[0], "reference");
+    auto form = partOne->worldState.LookupFormByIdNoLoad(id);
+    auto* actor = form ? form->AsActor() : nullptr;
+    if (!actor)
+      throw std::runtime_error("SRP_ORIGINAL_LOADED_ACTOR_REQUIRED");
+    return NapiHelper::ParseJson(env,
+                                 SrpOriginalLifecycle::Inspect(*actor).dump());
+  } catch (const std::exception& e) {
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }
 
 Napi::Value ScampServer::ApplySrpOriginalStats(const Napi::CallbackInfo& info)
 {
-  const auto env=info.Env();
+  const auto env = info.Env();
   try {
-    if(info.Length()!=1)throw std::runtime_error("SRP_ORIGINAL_STATS_NATIVE_INPUT_ONLY");
-    const auto id=NapiHelper::ExtractUInt32(info[0],"reference");
-    const auto form=partOne->worldState.LookupFormByIdNoLoad(id);
-    auto* actor=form?form->AsActor():nullptr;
-    if(!actor)throw std::runtime_error("SRP_ORIGINAL_LOADED_ACTOR_REQUIRED");
-    if(partOne->serverState.UserByActor(actor)!=Networking::InvalidUserId)
+    if (info.Length() != 1)
+      throw std::runtime_error("SRP_ORIGINAL_STATS_NATIVE_INPUT_ONLY");
+    const auto id = NapiHelper::ExtractUInt32(info[0], "reference");
+    const auto form = partOne->worldState.LookupFormByIdNoLoad(id);
+    auto* actor = form ? form->AsActor() : nullptr;
+    if (!actor)
+      throw std::runtime_error("SRP_ORIGINAL_LOADED_ACTOR_REQUIRED");
+    if (partOne->serverState.UserByActor(actor) != Networking::InvalidUserId)
       throw std::runtime_error("SRP_ORIGINAL_PLAYER_FORBIDDEN");
-    return NapiHelper::ParseJson(env,actor->ApplySrpOriginalStats().dump());
-  } catch(const std::exception& error) {
-    Napi::Error::New(env,error.what()).ThrowAsJavaScriptException();return env.Undefined();
+    return NapiHelper::ParseJson(env, actor->ApplySrpOriginalStats().dump());
+  } catch (const std::exception& error) {
+    Napi::Error::New(env, error.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }
 
-Napi::Value ScampServer::CaptureSrpOriginalEncounter(const Napi::CallbackInfo& info)
+Napi::Value ScampServer::CaptureSrpOriginalEncounter(
+  const Napi::CallbackInfo& info)
 {
-  const auto env=info.Env();
-  try{
-    if(info.Length()!=2)throw std::runtime_error("SRP_ENCOUNTER_NATIVE_INPUT_ONLY");
-    const auto id=NapiHelper::ExtractUInt32(info[0],"originalReference");
-    const auto entrantId=NapiHelper::ExtractUInt32(info[1],"entrantActor");
-    const auto form=partOne->worldState.LookupFormByIdNoLoad(id);
-    const auto pcForm=partOne->worldState.LookupFormByIdNoLoad(entrantId);
-    auto* actor=form?form->AsActor():nullptr;auto* entrant=pcForm?pcForm->AsActor():nullptr;
-    if(!actor||!entrant)throw std::runtime_error("SRP_ENCOUNTER_LOADED_ACTORS_REQUIRED");
-    if(partOne->serverState.UserByActor(actor)!=Networking::InvalidUserId ||
-      partOne->serverState.UserByActor(entrant)==Networking::InvalidUserId || entrant->GetProfileId()<=0)
+  const auto env = info.Env();
+  try {
+    if (info.Length() != 2)
+      throw std::runtime_error("SRP_ENCOUNTER_NATIVE_INPUT_ONLY");
+    const auto id = NapiHelper::ExtractUInt32(info[0], "originalReference");
+    const auto entrantId = NapiHelper::ExtractUInt32(info[1], "entrantActor");
+    const auto form = partOne->worldState.LookupFormByIdNoLoad(id);
+    const auto pcForm = partOne->worldState.LookupFormByIdNoLoad(entrantId);
+    auto* actor = form ? form->AsActor() : nullptr;
+    auto* entrant = pcForm ? pcForm->AsActor() : nullptr;
+    if (!actor || !entrant)
+      throw std::runtime_error("SRP_ENCOUNTER_LOADED_ACTORS_REQUIRED");
+    if (partOne->serverState.UserByActor(actor) != Networking::InvalidUserId ||
+        partOne->serverState.UserByActor(entrant) ==
+          Networking::InvalidUserId ||
+        entrant->GetProfileId() <= 0)
       throw std::runtime_error("SRP_ENCOUNTER_AUTHENTICATED_ENTRANT_REQUIRED");
-    return NapiHelper::ParseJson(env,SrpOriginalEncounter::Capture(*actor,*entrant).dump());
-  }catch(const std::exception& e){
-    Napi::Error::New(env,e.what()).ThrowAsJavaScriptException();return env.Undefined();
+    return NapiHelper::ParseJson(
+      env, SrpOriginalEncounter::Capture(*actor, *entrant).dump());
+  } catch (const std::exception& e) {
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }
 
@@ -2047,13 +2143,17 @@ Napi::Value ScampServer::BeginSrpOriginalImpact(const Napi::CallbackInfo& info)
 {
   const auto env = info.Env();
   try {
-    if (info.Length() != 3) throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
+    if (info.Length() != 3)
+      throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
     const auto userId = NapiHelper::ExtractUInt32(info[0], "userId");
     const auto targetId = NapiHelper::ExtractUInt32(info[1], "target");
     const auto requestId = NapiHelper::ExtractString(info[2], "requestId");
-    return NapiHelper::ParseJson(env, SrpOriginalImpact::Begin(*partOne, userId, targetId, requestId).dump());
+    return NapiHelper::ParseJson(
+      env,
+      SrpOriginalImpact::Begin(*partOne, userId, targetId, requestId).dump());
   } catch (const std::exception& e) {
-    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException(); return env.Undefined();
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }
 
@@ -2061,39 +2161,51 @@ Napi::Value ScampServer::ApplySrpOriginalImpact(const Napi::CallbackInfo& info)
 {
   const auto env = info.Env();
   try {
-    if (info.Length() != 2) throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
+    if (info.Length() != 2)
+      throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
     const auto userId = NapiHelper::ExtractUInt32(info[0], "userId");
     const auto operationId = NapiHelper::ExtractString(info[1], "operationId");
-    return NapiHelper::ParseJson(env, SrpOriginalImpact::Apply(*partOne, userId, operationId).dump());
+    return NapiHelper::ParseJson(
+      env, SrpOriginalImpact::Apply(*partOne, userId, operationId).dump());
   } catch (const std::exception& e) {
-    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException(); return env.Undefined();
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }
 
-Napi::Value ScampServer::CancelSrpOriginalImpact(const Napi::CallbackInfo& info)
+Napi::Value ScampServer::CancelSrpOriginalImpact(
+  const Napi::CallbackInfo& info)
 {
   const auto env = info.Env();
   try {
-    if (info.Length() != 2) throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
+    if (info.Length() != 2)
+      throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
     const auto userId = NapiHelper::ExtractUInt32(info[0], "userId");
     const auto operationId = NapiHelper::ExtractString(info[1], "operationId");
-    return NapiHelper::ParseJson(env, SrpOriginalImpact::Cancel(*partOne, userId, operationId).dump());
+    return NapiHelper::ParseJson(
+      env, SrpOriginalImpact::Cancel(*partOne, userId, operationId).dump());
   } catch (const std::exception& e) {
-    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException(); return env.Undefined();
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }
 
-Napi::Value ScampServer::InspectSrpOriginalImpact(const Napi::CallbackInfo& info)
+Napi::Value ScampServer::InspectSrpOriginalImpact(
+  const Napi::CallbackInfo& info)
 {
   const auto env = info.Env();
   try {
-    if (info.Length() != 1) throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
+    if (info.Length() != 1)
+      throw std::runtime_error("SRP_IMPACT_NATIVE_INPUT_ONLY");
     const auto actorId = NapiHelper::ExtractUInt32(info[0], "actor");
     const auto form = partOne->worldState.LookupFormByIdNoLoad(actorId);
     auto* actor = form ? form->AsActor() : nullptr;
-    if (!actor) throw std::runtime_error("SRP_IMPACT_ACTOR_NOT_LOADED");
-    return NapiHelper::ParseJson(env, SrpOriginalImpact::Inspect(*actor).dump());
+    if (!actor)
+      throw std::runtime_error("SRP_IMPACT_ACTOR_NOT_LOADED");
+    return NapiHelper::ParseJson(env,
+                                 SrpOriginalImpact::Inspect(*actor).dump());
   } catch (const std::exception& e) {
-    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException(); return env.Undefined();
+    Napi::Error::New(env, e.what()).ThrowAsJavaScriptException();
+    return env.Undefined();
   }
 }

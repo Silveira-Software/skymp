@@ -15,11 +15,12 @@ MGEF::Data MGEF::GetData(
     [&](const char* type, uint32_t dataSize, const char* data) {
       if (!std::memcmp(type, "DATA", 4)) {
         result.data.flags = ReadFieldScalar<Flags>(data, dataSize);
-        result.data.effectType = EffectType{
-          ReadFieldScalar<std::underlying_type_t<EffectType>>(data, dataSize, 0x40)
-        };
-        result.data.primaryAV = ActorValue(
-          ReadFieldScalar<std::underlying_type_t<ActorValue>>(data, dataSize, 0x44));
+        result.data.effectType =
+          EffectType{ ReadFieldScalar<std::underlying_type_t<EffectType>>(
+            data, dataSize, 0x40) };
+        result.data.primaryAV =
+          ActorValue(ReadFieldScalar<std::underlying_type_t<ActorValue>>(
+            data, dataSize, 0x44));
       } else if (!std::memcmp(type, "CTDA", 4)) {
         result.hasConditions = true;
       }

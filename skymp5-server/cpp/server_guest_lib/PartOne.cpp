@@ -1,12 +1,12 @@
 #include "PartOne.h"
-#include "SrpActorStats.h"
 #include "SrpActorModifiers.h"
+#include "SrpActorStats.h"
 #include "SrpCombatBalance.h"
 #include "libespm/espm.h"
-#include <cmath>
 #include <array>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -494,16 +494,24 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, hitData);
-  if (!std::isfinite(damage) || damage < 0) throw std::runtime_error("SRP_INVALID_BASE_DAMAGE");
+  const float damage =
+    pImpl->damageFormula->CalculateDamage(aggressor, target, hitData);
+  if (!std::isfinite(damage) || damage < 0)
+    throw std::runtime_error("SRP_INVALID_BASE_DAMAGE");
   bool ranged = false;
-  if (hitData.source != 0x1f4 && espm::GetRecordType(hitData.source, aggressor.GetParent()) == espm::WEAP::kType) {
-    const auto weapon = espm::GetData<espm::WEAP>(hitData.source, aggressor.GetParent());
-    ranged = weapon.weapDNAM && (weapon.weapDNAM->animType == espm::WEAP::AnimType::Bow || weapon.weapDNAM->animType == espm::WEAP::AnimType::Crossbow);
+  if (hitData.source != 0x1f4 &&
+      espm::GetRecordType(hitData.source, aggressor.GetParent()) ==
+        espm::WEAP::kType) {
+    const auto weapon =
+      espm::GetData<espm::WEAP>(hitData.source, aggressor.GetParent());
+    ranged = weapon.weapDNAM &&
+      (weapon.weapDNAM->animType == espm::WEAP::AnimType::Bow ||
+       weapon.weapDNAM->animType == espm::WEAP::AnimType::Crossbow);
   }
-  // Existing formula still owns equipment, block, sneak and racial unarmed damage.
-  // Its armor term includes the SRP armor contribution exactly once.
-  const float scaled = damage * SrpActorStats::Read(aggressor).PhysicalDamageMultiplier(ranged);
+  // Existing formula still owns equipment, block, sneak and racial unarmed
+  // damage. Its armor term includes the SRP armor contribution exactly once.
+  const float scaled =
+    damage * SrpActorStats::Read(aggressor).PhysicalDamageMultiplier(ranged);
   // SRP E2: level difference and the player's per-level weapon bonus.
   if (const auto* balance = worldState.GetSrpCombatBalance())
     return scaled * balance->LevelFactor(aggressor, target) *
@@ -517,10 +525,18 @@ float PartOne::CalculateDamage(const MpActor& aggressor, const MpActor& target,
   if (!pImpl->damageFormula) {
     throw std::runtime_error("no damage formula");
   }
-  const float damage = pImpl->damageFormula->CalculateDamage(aggressor, target, spellCastData);
-  if (!std::isfinite(damage) || damage < 0) throw std::runtime_error("SRP_INVALID_BASE_DAMAGE");
-  const float scaled = damage * SrpActorStats::Read(aggressor).MagicDamageMultiplier() *
-    (1.f - std::clamp(SrpActorStats::Read(target).MagicResistanceFraction()+SrpActorModifiers::Read(target).Sum(espm::ActorValue::MagicResist)/100.f,-1.f,.85f));
+  const float damage =
+    pImpl->damageFormula->CalculateDamage(aggressor, target, spellCastData);
+  if (!std::isfinite(damage) || damage < 0)
+    throw std::runtime_error("SRP_INVALID_BASE_DAMAGE");
+  const float scaled = damage *
+    SrpActorStats::Read(aggressor).MagicDamageMultiplier() *
+    (1.f -
+     std::clamp(
+       SrpActorStats::Read(target).MagicResistanceFraction() +
+         SrpActorModifiers::Read(target).Sum(espm::ActorValue::MagicResist) /
+           100.f,
+       -1.f, .85f));
   // SRP E2: spells scale with level exactly like weapons.
   if (const auto* balance = worldState.GetSrpCombatBalance())
     return scaled * balance->LevelFactor(aggressor, target) *

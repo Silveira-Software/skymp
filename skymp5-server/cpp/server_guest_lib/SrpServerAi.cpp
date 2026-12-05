@@ -1,11 +1,11 @@
 #include "SrpServerAi.h"
 
+#include "../messages/UpdateAnimationMessage.h"
+#include "../messages/UpdateMovementMessage.h"
 #include "AnimationData.h"
 #include "MpActor.h"
 #include "PartOne.h"
 #include "WorldState.h"
-#include "../messages/UpdateAnimationMessage.h"
-#include "../messages/UpdateMovementMessage.h"
 
 #include <unordered_map>
 
@@ -23,8 +23,8 @@ bool IsPlayer(PartOne& partOne, MpActor* actor)
 
 // Manda a cada ouvinte que é um jogador conectado (o mesmo alvo do
 // ActionListener::SendToNeighbours). Retorna quantos receberam.
-int SendToListeners(PartOne& partOne, MpActor& actor,
-                    const IMessageBase& msg, bool reliable)
+int SendToListeners(PartOne& partOne, MpActor& actor, const IMessageBase& msg,
+                    bool reliable)
 {
   int n = 0;
   // cópia: um envio não pode invalidar o laço
@@ -32,8 +32,7 @@ int SendToListeners(PartOne& partOne, MpActor& actor,
   for (auto* listener : listeners) {
     if (!listener || listener == &actor)
       continue;
-    if (partOne.serverState.UserByActor(listener) ==
-        Networking::InvalidUserId)
+    if (partOne.serverState.UserByActor(listener) == Networking::InvalidUserId)
       continue;
     listener->GetActorToSendTo().SendToUser(msg, reliable);
     ++n;

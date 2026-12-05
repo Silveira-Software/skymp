@@ -1,6 +1,6 @@
-#include "TestUtils.hpp"
 #include "SrpServerAi.h"
 #include "HostStopMessage.h"
+#include "TestUtils.hpp"
 #include "UpdateAnimationMessage.h"
 #include "UpdateMovementMessage.h"
 #include "UpdatePropertyMessage.h"
@@ -152,8 +152,7 @@ TEST_CASE("R38.7 client movement for a server-driven actor is refused",
   Teardown(p);
 }
 
-TEST_CASE("R38.7 server animation is reliable and counted",
-          "[srp-r387][espm]")
+TEST_CASE("R38.7 server animation is reliable and counted", "[srp-r387][espm]")
 {
   auto& p = GetPartOne();
   Setup(p);

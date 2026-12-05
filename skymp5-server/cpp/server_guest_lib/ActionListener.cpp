@@ -1,8 +1,4 @@
 #include "ActionListener.h"
-#include "SrpCombatBalance.h"
-#include "SrpOriginalLifecycle.h"
-#include "gamemode_events/SrpOriginalImpactRequestEvent.h"
-#include <sodium.h>
 #include "AnimationSystem.h"
 #include "ConditionsEvaluator.h"
 #include "ConsoleCommands.h"
@@ -15,17 +11,21 @@
 #include "MpObjectReference.h"
 #include "MsgType.h"
 #include "Overloaded.h"
+#include "SrpCombatBalance.h"
+#include "SrpOriginalLifecycle.h"
 #include "WorldState.h"
 #include "gamemode_events/CustomEvent.h"
 #include "gamemode_events/EatItemEvent.h"
+#include "gamemode_events/SrpOriginalImpactRequestEvent.h"
 #include "gamemode_events/UpdateAppearanceAttemptEvent.h"
 #include "gamemode_events/UpdateEquipmentAttemptEvent.h"
 #include "script_objects/EspmGameObject.h"
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <limits>
+#include <sodium.h>
 #include <spdlog/spdlog.h>
 #include <unordered_set>
-#include <limits>
 
 #include "CustomPacketMessage.h"
 #include "HostStartMessage.h"
@@ -48,7 +48,8 @@ MpActor* ActionListener::SendToNeighbours(uint32_t idx,
 {
   if (!partOne.serverState.IsConnected(userId) ||
       idx > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
-    spdlog::warn("SendToNeighbours - Rejected disconnected user or invalid index");
+    spdlog::warn(
+      "SendToNeighbours - Rejected disconnected user or invalid index");
     return nullptr;
   }
   MpActor* myActor = partOne.serverState.ActorByUser(userId);
@@ -643,9 +644,8 @@ void ActionListener::OnEquip(const RawMessageData& rawMsgData,
   std::ignore = actor->OnEquip(msg.baseId);
 }
 
-
 void ActionListener::OnEquipWithOpId(const RawMessageData& rawMsgData,
-                                    const OnEquipWithOpIdMessage& msg)
+                                     const OnEquipWithOpIdMessage& msg)
 {
   MpActor* actor = partOne.serverState.ActorByUser(rawMsgData.userId);
   if (!actor || msg.opId.empty() || msg.opId.size() > 128) {
@@ -696,10 +696,12 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
   }
 
   // Cold NPCs cannot be materialized by a remote host request. Preserve the
-  // original lazy-loading behavior for non-actor objects used by other systems.
+  // original lazy-loading behavior for non-actor objects used by other
+  // systems.
   auto remoteForm = partOne.worldState.LookupFormByIdNoLoad(remoteId);
   if (!remoteForm) {
-    const bool live = partOne.worldState.InspectSrpNpcAdmission().value("liveNpcUnloadEnabled", false);
+    const bool live = partOne.worldState.InspectSrpNpcAdmission().value(
+      "liveNpcUnloadEnabled", false);
     if (!live) {
       remoteForm = partOne.worldState.LookupFormById(remoteId);
     } else if (remoteId < 0xff000000 && partOne.worldState.HasEspm()) {
@@ -724,16 +726,17 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
 
   const auto remoteIdx = remote.GetIdx();
   if (remoteIdx > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
-      partOne.worldState.LookupFormByIdx(static_cast<int>(remoteIdx)) != &remote ||
+      partOne.worldState.LookupFormByIdx(static_cast<int>(remoteIdx)) !=
+        &remote ||
       me->GetIdx() > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
-      partOne.worldState.LookupFormByIdx(static_cast<int>(me->GetIdx())) != me) {
+      partOne.worldState.LookupFormByIdx(static_cast<int>(me->GetIdx())) !=
+        me) {
     spdlog::warn("OnHostAttempt - Rejected stale form or invalid actor index");
     return;
   }
 
   auto& hoster = partOne.worldState.hosters[remoteId];
   const uint32_t prevHoster = hoster;
-
 
   std::optional<std::chrono::system_clock::time_point> lastRemoteUpdate;
   if (partOne.worldState.lastMovUpdateByIdx.size() > remoteIdx) {
@@ -778,7 +781,8 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     // npc
     auto formId = remote.GetFormId();
     partOne.worldState.SetTimer(std::chrono::seconds(1))
-      .Then([this, formId, expected = std::weak_ptr<MpForm>(remoteForm)](Viet::Void) {
+      .Then([this, formId,
+             expected = std::weak_ptr<MpForm>(remoteForm)](Viet::Void) {
         const auto previous = expected.lock();
         const auto current = partOne.worldState.LookupFormByIdNoLoad(formId);
         auto* actor = current ? current->AsActor() : nullptr;
@@ -1100,16 +1104,19 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
     // Hosting only exists for an already loaded actor. Resolving a client
     // supplied aggressor through GetFormAt first can materialize a cold ACHR
     // before the permission check. Neither admission nor identity is a hit.
-    const auto form=partOne.worldState.LookupFormByIdNoLoad(hitData.aggressor);
-    aggressor=form?form->AsActor():nullptr;
-    if(!aggressor)return;
+    const auto form =
+      partOne.worldState.LookupFormByIdNoLoad(hitData.aggressor);
+    aggressor = form ? form->AsActor() : nullptr;
+    if (!aggressor)
+      return;
   }
 
   if (hitData.target == 0x14) {
     hitData.target = myActor->GetFormId();
   }
 
-  const auto targetForm = partOne.worldState.IsSrpOriginalControlled(hitData.target)
+  const auto targetForm =
+    partOne.worldState.IsSrpOriginalControlled(hitData.target)
     ? partOne.worldState.LookupFormByIdNoLoad(hitData.target)
     : partOne.worldState.LookupFormById(hitData.target);
   MpObjectReference* targetRef =
@@ -1122,21 +1129,21 @@ void ActionListener::OnHit(const RawMessageData& rawMsgData,
   }
 
   const bool managedAggressor = SrpOriginalLifecycle::Managed(*aggressor);
-  const bool managedTarget =
-    targetRef->AsActor() && SrpOriginalLifecycle::Managed(*targetRef->AsActor());
+  const bool managedTarget = targetRef->AsActor() &&
+    SrpOriginalLifecycle::Managed(*targetRef->AsActor());
   if (managedAggressor || managedTarget) {
-    // Managed actors stay quarantined from the legacy damage pipeline. A player
-    // attacking a managed original is routed to the authoritative impact service
-    // through a dedicated event; the packet only signals intention, never proves
-    // contact, damage or death. NPC-to-player authority is a separate producer.
-    // The aggressor must be the authenticated user's own actor: a hosted NPC
-    // attacking on a player's behalf (the hosters branch above) must never be
-    // treated as that player's hit, or it would borrow the player's damage,
-    // equipment and session.
+    // Managed actors stay quarantined from the legacy damage pipeline. A
+    // player attacking a managed original is routed to the authoritative
+    // impact service through a dedicated event; the packet only signals
+    // intention, never proves contact, damage or death. NPC-to-player
+    // authority is a separate producer. The aggressor must be the
+    // authenticated user's own actor: a hosted NPC attacking on a player's
+    // behalf (the hosters branch above) must never be treated as that player's
+    // hit, or it would borrow the player's damage, equipment and session.
     if (!managedAggressor && managedTarget && aggressor == myActor) {
-      // requestId is cryptographic, so it never collides with an id persisted by
-      // a previous process. It is an idempotency key, not a dedup token: the
-      // native rate limit plus the reach/collision proof re-validate every
+      // requestId is cryptographic, so it never collides with an id persisted
+      // by a previous process. It is an idempotency key, not a dedup token:
+      // the native rate limit plus the reach/collision proof re-validate every
       // admission, because the hit packet carries no per-swing nonce.
       unsigned char bytes[16];
       randombytes_buf(bytes, sizeof(bytes));
@@ -1319,9 +1326,10 @@ void ActionListener::OnSpellCast(const RawMessageData& rawMsgData,
   }
 
   // Legacy cast packets remain animation/Papyrus events. R37.2 self effects
-  // use the negotiated command -> CastSrpSpell -> CastSelf durable transaction;
-  // applying here would bypass its cost, operation receipt and storage barrier.
-  // Target/contact/projectile application still requires authoritative proof.
+  // use the negotiated command -> CastSrpSpell -> CastSelf durable
+  // transaction; applying here would bypass its cost, operation receipt and
+  // storage barrier. Target/contact/projectile application still requires
+  // authoritative proof.
 }
 
 void ActionListener::OnUnknown(const RawMessageData& rawMsgData)

@@ -2,10 +2,10 @@
 
 #include "HitData.h"
 #include "MpActor.h"
-#include "SrpActorStats.h"
-#include "SrpActorModifiers.h"
-#include "SrpCombatBalance.h"
 #include "SpellCastData.h"
+#include "SrpActorModifiers.h"
+#include "SrpActorStats.h"
+#include "SrpCombatBalance.h"
 #include "WorldState.h"
 #include "libespm/espm.h"
 
@@ -113,7 +113,10 @@ float TES5DamageFormulaImpl::CalcOpponentArmorRating() const
   for (auto& entry : eq.inv.entries) {
     combinedArmorRating += CalcArmorRatingComponent(entry);
   }
-  return std::max(0.f,combinedArmorRating + SrpActorStats::Read(target).ArmorBonus()+SrpActorModifiers::Read(target).Sum(espm::ActorValue::DamageResist));
+  return std::max(
+    0.f,
+    combinedArmorRating + SrpActorStats::Read(target).ArmorBonus() +
+      SrpActorModifiers::Read(target).Sum(espm::ActorValue::DamageResist));
 }
 
 float TES5DamageFormulaImpl::CalcUnarmedDamage() const
@@ -214,11 +217,11 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
 
   float damage = 0.f;
   // SRP E2: perk-gated effects (CTDA on the spell entry or on the MGEF, e.g.
-  // Disintegrate 200 on Sparks) are not summed: the server does not evaluate their conditions.
+  // Disintegrate 200 on Sparks) are not summed: the server does not evaluate
+  // their conditions.
   const SrpCombatBalance* balance =
     espmProvider ? espmProvider->GetSrpCombatBalance() : nullptr;
-  const bool skipConditional =
-    balance && balance->spellSkipConditionalEffects;
+  const bool skipConditional = balance && balance->spellSkipConditionalEffects;
 
   for (const auto& effect : spellData.effects) {
 
@@ -228,7 +231,8 @@ float TES5SpellDamageFormulaImpl::GetBaseSpellDamage() const
     auto magicEffect =
       espm::GetData<espm::MGEF>(effect.effectFormId, espmProvider);
 
-    if (skipConditional && (effect.hasConditions || magicEffect.hasConditions)) {
+    if (skipConditional &&
+        (effect.hasConditions || magicEffect.hasConditions)) {
       continue;
     }
 

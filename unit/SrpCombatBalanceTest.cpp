@@ -1,14 +1,14 @@
+#include "SrpCombatBalance.h"
+#include "DynamicFields.h"
 #include "HitData.h"
 #include "MpActor.h"
 #include "PartOne.h"
 #include "SrpActorStats.h"
-#include "SrpCombatBalance.h"
 #include "SrpCollision.h"
 #include "SrpOriginalImpact.h"
 #include "SrpOriginalLifecycle.h"
 #include "SrpOriginalReference.h"
 #include "SrpOriginalStats.h"
-#include "DynamicFields.h"
 #include "TestUtils.hpp"
 #include "database_drivers/FileDatabase.h"
 #include "formulas/TES5DamageFormula.h"
@@ -22,9 +22,9 @@ PartOne& GetPartOne();
 // SRP E2 (04/12/2026): srpCombatBalanceV1. Rows below are the real porte-table
 // rows from Producao/combate-e2-native-20261204/srpCombatBalanceV1.json.
 namespace {
-constexpr uint32_t kWolf = 0x23abe;    // EncWolf: Nv 18, vida 207, dano 15
-constexpr uint32_t kChicken = 0xa91a0; // EncChicken: Nv 1, vida 20, dano 3
-constexpr uint32_t kBear = 0x23a8a;    // EncBear: Nv 39, vida 927, dano 39
+constexpr uint32_t kWolf = 0x23abe;       // EncWolf: Nv 18, vida 207, dano 15
+constexpr uint32_t kChicken = 0xa91a0;    // EncChicken: Nv 1, vida 20, dano 3
+constexpr uint32_t kBear = 0x23a8a;       // EncBear: Nv 39, vida 927, dano 39
 constexpr uint32_t kIronDagger = 0x1397e; // 4
 constexpr uint32_t kSparks = 0x2dd2a;
 
@@ -35,7 +35,10 @@ nlohmann::json Config()
     { "enabled", true },
     { "armor", { { "k", 150 }, { "cap", .75 } } },
     { "levelFactor",
-      { { "perLevel", .03 }, { "min", .5 }, { "max", 2.0 }, { "pvp", true } } },
+      { { "perLevel", .03 },
+        { "min", .5 },
+        { "max", 2.0 },
+        { "pvp", true } } },
     { "player",
       { { "healthPerLevel", 8 },
         { "weaponPerLevel", .05 },
@@ -103,19 +106,19 @@ MpActor& Player(PartOne& p, uint32_t level, uint32_t* idOut = nullptr)
   p.CreateActor(id, { 0, 0, 0 }, 0, 0x3c, profile);
   auto& actor = p.worldState.GetFormAt<MpActor>(id);
   if (level) {
-    nlohmann::json proj = {
-      { "schemaVersion", 2 }, { "rulesVersion", "SRP-PROGRESSION-A1" },
-      { "revision", 1 },      { "level", level },
-      { "profileId", std::to_string(profile) },
-      { "characterId", "e2-" + std::to_string(profile) },
-      { "attributes",
-        { { "vigor", 0 },
-          { "strength", 0 },
-          { "dexterity", 0 },
-          { "intelligence", 0 },
-          { "willpower", 0 },
-          { "constitution", 0 } } }
-    };
+    nlohmann::json proj = { { "schemaVersion", 2 },
+                            { "rulesVersion", "SRP-PROGRESSION-A1" },
+                            { "revision", 1 },
+                            { "level", level },
+                            { "profileId", std::to_string(profile) },
+                            { "characterId", "e2-" + std::to_string(profile) },
+                            { "attributes",
+                              { { "vigor", 0 },
+                                { "strength", 0 },
+                                { "dexterity", 0 },
+                                { "intelligence", 0 },
+                                { "willpower", 0 },
+                                { "constitution", 0 } } } };
     actor.SetPropertyValueDump("srpActiveCharacterId",
                                proj.at("characterId").dump(), false, false);
     actor.SetPropertyValueDump("srpProgression", proj.dump(), false, false);
@@ -136,8 +139,8 @@ MpActor& Creature(PartOne& p, uint32_t base, const char* source)
     id);
   auto& actor = p.worldState.GetFormAt<MpActor>(id);
   if (source)
-    actor.SetPropertyValueDump("srpSpawnSource",
-                               nlohmann::json(source).dump(), false, false);
+    actor.SetPropertyValueDump("srpSpawnSource", nlohmann::json(source).dump(),
+                               false, false);
   return actor;
 }
 
@@ -207,14 +210,13 @@ TEST_CASE("E2 config is closed, fail-fast and off when absent or disabled",
   p.worldState.srpCombatBalance = nullptr;
 }
 
-TEST_CASE("E2 armor, level factor and player weapon scale numbers",
-          "[srp-e2]")
+TEST_CASE("E2 armor, level factor and player weapon scale numbers", "[srp-e2]")
 {
   auto& p = World();
   BalanceGuard g(p);
   const auto& b = *p.worldState.GetSrpCombatBalance();
   REQUIRE(b.ArmorPenalty(0) == Catch::Approx(1));
-  REQUIRE(b.ArmorPenalty(96) == Catch::Approx(1 - 96.0 / 246.0));  // aco 39%
+  REQUIRE(b.ArmorPenalty(96) == Catch::Approx(1 - 96.0 / 246.0));   // aco 39%
   REQUIRE(b.ArmorPenalty(144) == Catch::Approx(1 - 144.0 / 294.0)); // daed 49%
   REQUIRE(b.ArmorPenalty(100000) == Catch::Approx(.25));            // teto 75%
 
@@ -263,8 +265,7 @@ TEST_CASE("E2 server creature health and bite; player health per level",
   const float playerBefore = p10.GetMaximumValues().health;
   const float legacyBefore = legacy.GetMaximumValues().health;
   const float wolfBefore = wolf.GetMaximumValues().health;
-  const float biteBefore =
-    p.CalculateDamage(wolf, p10, Hit(wolf, p10, 0x1f4));
+  const float biteBefore = p.CalculateDamage(wolf, p10, Hit(wolf, p10, 0x1f4));
 
   BalanceGuard g(p);
   REQUIRE(p10.GetMaximumValues().health == Catch::Approx(playerBefore + 72));
@@ -307,8 +308,7 @@ TEST_CASE("E2 spells drop perk-gated effects and pay concentration per pulse",
   auto& p = World();
   auto& caster = Player(p, 1);
   auto& target = Player(p, 1);
-  const auto spell =
-    espm::GetData<espm::SPEL>(kSparks, &p.worldState);
+  const auto spell = espm::GetData<espm::SPEL>(kSparks, &p.worldState);
   REQUIRE(spell.spellItem);
   REQUIRE(spell.spellItem->castType == espm::SPEL::CastType::Concentration);
   size_t conditional = 0;
@@ -317,8 +317,10 @@ TEST_CASE("E2 spells drop perk-gated effects and pay concentration per pulse",
       espm::GetData<espm::MGEF>(e.effectFormId, &p.worldState).hasConditions;
   REQUIRE(conditional > 0);
 
-  SpellCastData cast{ caster.GetFormId(), target.GetFormId(), kSparks,
-                      false, false, SpellType::Left };
+  SpellCastData cast{
+    caster.GetFormId(), target.GetFormId(), kSparks, false, false,
+    SpellType::Left
+  };
   TES5DamageFormula formula;
   const float before = formula.CalculateDamage(caster, target, cast);
   BalanceGuard g(p);
@@ -338,12 +340,12 @@ TEST_CASE("E2 spells drop perk-gated effects and pay concentration per pulse",
   // 100 hits in one second pay one second of magnitude in total.
   float total = 0;
   for (int i = 1; i <= 100; ++i)
-    total += b.ConcentrationPulse(4, 5, 6, t0 + std::chrono::milliseconds(10 * i));
+    total +=
+      b.ConcentrationPulse(4, 5, 6, t0 + std::chrono::milliseconds(10 * i));
   REQUIRE(total == Catch::Approx(.5 + .99).margin(1e-3));
 }
 
-TEST_CASE("E2 old formulas are untouched without the settings key",
-          "[srp-e2]")
+TEST_CASE("E2 old formulas are untouched without the settings key", "[srp-e2]")
 {
   auto& p = World();
   REQUIRE(p.worldState.GetSrpCombatBalance() == nullptr);
@@ -367,8 +369,8 @@ void E2Storage(PartOne& w)
     ("srp-e2-" + std::to_string(getpid()));
   using Save =
     Viet::AsyncSaveStorage<MpChangeForm, FormDesc, std::vector<FormDesc>>;
-  w.worldState.AttachSaveStorage(std::make_shared<Save>(
-    std::make_shared<FileDatabase>(
+  w.worldState.AttachSaveStorage(
+    std::make_shared<Save>(std::make_shared<FileDatabase>(
       path.string(), std::make_shared<spdlog::logger>("e2"), true)));
 }
 void E2Saved(PartOne& w, MpActor& actor)
@@ -384,15 +386,17 @@ void E2Saved(PartOne& w, MpActor& actor)
 }
 nlohmann::json Shape(const std::string& base, const std::string& race)
 {
-  return { { "baseDesc", base },
-           { "raceDesc", race },
-           { "policy", "SERVER_MESH_PROXY_V1" },
-           { "representation", "havok-triangles" },
-           { "asset", "cow-proxy.nif" },
-           { "localTransform", { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 } },
-           { "vertices",
-             { { -40, -40, 0 }, { 40, -40, 0 }, { 40, 40, 128 }, { -40, 40, 128 } } },
-           { "triangles", { { 0, 1, 2 }, { 0, 2, 3 } } } };
+  return {
+    { "baseDesc", base },
+    { "raceDesc", race },
+    { "policy", "SERVER_MESH_PROXY_V1" },
+    { "representation", "havok-triangles" },
+    { "asset", "cow-proxy.nif" },
+    { "localTransform", { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 } },
+    { "vertices",
+      { { -40, -40, 0 }, { 40, -40, 0 }, { 40, 40, 128 }, { -40, 40, 128 } } },
+    { "triangles", { { 0, 1, 2 }, { 0, 2, 3 } } }
+  };
 }
 }
 
@@ -430,18 +434,19 @@ TEST_CASE("E2 original impact records power/sneak of the hit packet",
   w.serverState.actorsMap.Set(kE2User, &player);
   player.SetPropertyValueDump("srpActiveCharacterId", "\"e2-PC\"", false,
                               false);
-  nlohmann::json proj = {
-    { "schemaVersion", 2 }, { "rulesVersion", "SRP-PROGRESSION-A1" },
-    { "revision", 1 },      { "profileId", "9292" },
-    { "characterId", "e2-PC" }, { "level", 10 },
-    { "attributes",
-      { { "vigor", 0 },
-        { "strength", 0 },
-        { "dexterity", 0 },
-        { "intelligence", 0 },
-        { "willpower", 0 },
-        { "constitution", 0 } } }
-  };
+  nlohmann::json proj = { { "schemaVersion", 2 },
+                          { "rulesVersion", "SRP-PROGRESSION-A1" },
+                          { "revision", 1 },
+                          { "profileId", "9292" },
+                          { "characterId", "e2-PC" },
+                          { "level", 10 },
+                          { "attributes",
+                            { { "vigor", 0 },
+                              { "strength", 0 },
+                              { "dexterity", 0 },
+                              { "intelligence", 0 },
+                              { "willpower", 0 },
+                              { "constitution", 0 } } } };
   player.SetPropertyValueDump("srpProgression", proj.dump(), false, false);
   player.ApplySrpActorStats(proj);
   E2Saved(w, player);
@@ -472,8 +477,9 @@ TEST_CASE("E2 original impact records power/sneak of the hit packet",
       nlohmann::json::array(
         { Shape(FormDesc::FromFormId(cow.GetBaseId(), files).ToString(),
                 FormDesc::FromFormId(cow.GetRaceId(), files).ToString()),
-          Shape(FormDesc::FromFormId(player.GetBaseId(), files).ToString(),
-                FormDesc::FromFormId(player.GetRaceId(), files).ToString()) }) }
+          Shape(
+            FormDesc::FromFormId(player.GetBaseId(), files).ToString(),
+            FormDesc::FromFormId(player.GetRaceId(), files).ToString()) }) }
   };
   auto scene = SrpCollision::Scene::Load(doc, doc.at("bindings"),
                                          SrpCollision::Scene::Digest(doc));
@@ -509,4 +515,3 @@ TEST_CASE("E2 original impact records power/sneak of the hit packet",
   E2Saved(w, cow);
   w.worldState.InstallSrpCollisionScene(nullptr);
 }
-

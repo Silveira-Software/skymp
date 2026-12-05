@@ -14,7 +14,8 @@ class PartOne;
 namespace SrpOriginalImpact {
 constexpr auto kProperty = "private.srpOriginalImpactV1";
 constexpr auto kIdentityProperty = "private.srpImpactActorIdentityV1";
-struct Frame {
+struct Frame
+{
   uint64_t revision = 0;
   std::string movementPolicy;
   uint32_t worldOrCell = 0;

@@ -1,9 +1,4 @@
 #include "MpActor.h"
-#include "SrpActorStats.h"
-#include "SrpActorModifiers.h"
-#include "SrpCombatBalance.h"
-#include "SrpOriginalLifecycle.h"
-#include "SrpOriginalStats.h"
 #include "ActiveMagicEffectsMap.h"
 #include "ActorValues.h"
 #include "ChangeFormGuard.h"
@@ -19,9 +14,14 @@
 #include "ServerState.h"
 #include "SpSnippet.h"
 #include "SpSnippetFunctionGen.h"
+#include "SrpActorModifiers.h"
+#include "SrpActorStats.h"
+#include "SrpCombatBalance.h"
+#include "SrpOriginalLifecycle.h"
+#include "SrpOriginalStats.h"
 #include "WorldState.h"
-#include "gamemode_events/DeathEvent.h"
 #include "gamemode_events/CustomEvent.h"
+#include "gamemode_events/DeathEvent.h"
 #include "gamemode_events/DropItemEvent.h"
 #include "gamemode_events/EatItemEvent.h"
 #include "gamemode_events/ReadBookEvent.h"
@@ -208,20 +208,22 @@ void MpActor::EquipBestWeapon()
 
 void MpActor::AddSpell(const uint32_t spellId)
 {
-  const auto before=GetActorValues();
+  const auto before = GetActorValues();
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.learnedSpells.LearnSpell(spellId);
   });
-  if(SrpActorModifiers::Managed(*this))ReconcileSrpMaximums(before);
+  if (SrpActorModifiers::Managed(*this))
+    ReconcileSrpMaximums(before);
 }
 
 void MpActor::RemoveSpell(const uint32_t spellId)
 {
-  const auto before=GetActorValues();
+  const auto before = GetActorValues();
   EditChangeForm([&](MpChangeForm& changeForm) {
     changeForm.learnedSpells.ForgetSpell(spellId);
   });
-  if(SrpActorModifiers::Managed(*this))ReconcileSrpMaximums(before);
+  if (SrpActorModifiers::Managed(*this))
+    ReconcileSrpMaximums(before);
 }
 
 void MpActor::SetLastAnimEvent(
@@ -247,7 +249,8 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
   // and temporary effects already do; retaining the old fraction grants a
   // free heal on a larger race. Legacy/unmanaged actors keep their behavior.
   const auto before = SrpActorModifiers::Managed(*this)
-    ? std::optional<ActorValues>(GetActorValues()) : std::nullopt;
+    ? std::optional<ActorValues>(GetActorValues())
+    : std::nullopt;
   auto apply = [&] {
     EditChangeForm([&](MpChangeForm& changeForm) {
       if (newAppearance)
@@ -255,14 +258,17 @@ void MpActor::SetAppearance(const Appearance* newAppearance)
       else
         changeForm.appearanceDump.clear();
     });
-    if (before) ReconcileSrpMaximums(*before);
+    if (before)
+      ReconcileSrpMaximums(*before);
     return true;
   };
   // A failed race/composition lookup must not queue an appearance snapshot
   // with the old maxima. This is one ChangeForm operation, not proof of a
   // complete engine transformation or a network/animation transaction.
-  if (before) RunChangeFormTransaction(apply);
-  else apply();
+  if (before)
+    RunChangeFormTransaction(apply);
+  else
+    apply();
 }
 
 void MpActor::SetEquipment(const Equipment& newEquipment)
@@ -270,7 +276,8 @@ void MpActor::SetEquipment(const Equipment& newEquipment)
   const auto before = GetActorValues();
   EditChangeForm(
     [&](MpChangeForm& changeForm) { changeForm.equipment = newEquipment; });
-  if (SrpActorModifiers::Managed(*this)) ReconcileSrpMaximums(before);
+  if (SrpActorModifiers::Managed(*this))
+    ReconcileSrpMaximums(before);
 }
 
 void MpActor::SetHealthRespawnPercentage(float percentage)
@@ -308,7 +315,8 @@ void MpActor::AddToFaction(Faction faction, bool lazyLoad)
         if (faction.formDesc == fact.formDesc) {
           // A persisted rank -1 is not membership. Re-adding the same faction
           // must update its rank instead of leaving that tombstone unchanged.
-          if(fact.rank<0&&faction.rank>=0)fact.rank=faction.rank;
+          if (fact.rank < 0 && faction.rank >= 0)
+            fact.rank = faction.rank;
           return;
         }
       }
@@ -399,7 +407,8 @@ void MpActor::VisitProperties(CreateActorMessage& message,
     baseActorValues = GetBaseValues();
   }
 
-  baseActorValues = SrpActorStats::Read(*this).ComposeMaximums(baseActorValues);
+  baseActorValues =
+    SrpActorStats::Read(*this).ComposeMaximums(baseActorValues);
   MpChangeForm changeForm = GetChangeForm();
 
   MpObjectReference::VisitProperties(message, mode);
@@ -516,24 +525,29 @@ bool MpActor::OnEquip(uint32_t baseId)
 
 bool MpActor::OnEquip(uint32_t baseId, const std::string& opId)
 {
-  if (opId.empty()) return OnEquipImpl(baseId, opId);
+  if (opId.empty())
+    return OnEquipImpl(baseId, opId);
   // JS projections are outside ChangeForm rollback. Notify the gamemode only
-  // after the native boundary is closed, including an exception after onEatItem.
+  // after the native boundary is closed, including an exception after
+  // onEatItem.
   auto notify = [&](bool accepted) {
-    CustomEvent event(GetFormId(), "onConsumptionTransaction",
-                      nlohmann::json::array({opId, accepted, baseId}).dump());
+    CustomEvent event(
+      GetFormId(), "onConsumptionTransaction",
+      nlohmann::json::array({ opId, accepted, baseId }).dump());
     event.Fire(GetParent());
   };
   bool accepted = false;
   try {
-    accepted = RunChangeFormTransaction([&] { return OnEquipImpl(baseId, opId); });
+    accepted =
+      RunChangeFormTransaction([&] { return OnEquipImpl(baseId, opId); });
   } catch (...) {
     notify(false);
     SendInventoryUpdate();
     throw;
   }
   notify(accepted);
-  if (!accepted) SendInventoryUpdate();
+  if (!accepted)
+    SendInventoryUpdate();
   return accepted;
 }
 
@@ -553,10 +567,11 @@ bool MpActor::OnEquipImpl(uint32_t baseId, const std::string& opId)
   const bool isIngredient = recordType == "INGR";
   const bool isPotion = recordType == "ALCH";
   if ((isIngredient || isPotion) && opId.empty() &&
-      ChangeForm().dynamicFields.GetAsJson().value("srpTransactionalConsumeRequired", false)) {
-    return false; // older clients can use the SRP bag; never debit a legacy equip silently
+      ChangeForm().dynamicFields.GetAsJson().value(
+        "srpTransactionalConsumeRequired", false)) {
+    return false; // older clients can use the SRP bag; never debit a legacy
+                  // equip silently
   }
-
 
   bool isTorch = false;
   if (espm::utils::Is<espm::LIGH>(recordType)) {
@@ -657,10 +672,12 @@ MpChangeForm MpActor::GetChangeForm() const
   // R37 copy as legacy R36 and rescales its percentages a second time.
   if (res.dynamicFields.GetAsJson().contains(SrpActorStats::kProperty) ||
       res.dynamicFields.GetAsJson().contains(SrpOriginalStats::kProperty)) {
-    const nlohmann::json maximums = {{"schemaVersion", 1},
-      {"health", res.actorValues.health}, {"magicka", res.actorValues.magicka},
-      {"stamina", res.actorValues.stamina}};
-    res.dynamicFields.SetValueDump("private.srpResourceMaximumsV1", maximums.dump());
+    const nlohmann::json maximums = { { "schemaVersion", 1 },
+                                      { "health", res.actorValues.health },
+                                      { "magicka", res.actorValues.magicka },
+                                      { "stamina", res.actorValues.stamina } };
+    res.dynamicFields.SetValueDump("private.srpResourceMaximumsV1",
+                                   maximums.dump());
   }
   return res;
 }
@@ -671,7 +688,9 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
     throw std::runtime_error(
       "Expected record type to be ACHR, but found REFR");
   }
-  if(GetParent())GetParent()->CheckSrpNpcMovement(GetFormId(),newChangeForm.worldOrCellDesc,newChangeForm.position);
+  if (GetParent())
+    GetParent()->CheckSrpNpcMovement(
+      GetFormId(), newChangeForm.worldOrCellDesc, newChangeForm.position);
   MpObjectReference::ApplyChangeForm(newChangeForm);
   EditChangeForm(
     [&](MpChangeForm& changeForm) {
@@ -691,36 +710,65 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
         EnsureTemplateChainEvaluated(GetParent()->GetEspm(),
                                      Mode::NoRequestSave);
         auto persistedValues = changeForm.actorValues;
-        if(changeForm.dynamicFields.GetAsJson().contains(SrpActorStats::kProperty) ||
-           changeForm.dynamicFields.GetAsJson().contains(SrpOriginalStats::kProperty)){
-          const auto& fields=changeForm.dynamicFields.GetAsJson();
-          const auto legacy=SrpActorStats::Read(*this).ComposeMaximums(GetBaseValues());
-          persistedValues.health=legacy.health;persistedValues.magicka=legacy.magicka;persistedValues.stamina=legacy.stamina;
-          if(fields.contains("private.srpResourceMaximumsV1")){
-            const auto& snapshot=fields.at("private.srpResourceMaximumsV1");
-            if(snapshot.at("schemaVersion")!=1)throw std::runtime_error("SRP_RESOURCE_SNAPSHOT_VERSION");
-            auto read=[&](const char* key,float minimum){const float value=snapshot.at(key).get<float>();if(!std::isfinite(value)||value<minimum||value>100000)throw std::runtime_error("SRP_RESOURCE_SNAPSHOT_CORRUPT");return value;};
-            persistedValues.health=read("health",1);persistedValues.magicka=read("magicka",0);persistedValues.stamina=read("stamina",1);
+        if (changeForm.dynamicFields.GetAsJson().contains(
+              SrpActorStats::kProperty) ||
+            changeForm.dynamicFields.GetAsJson().contains(
+              SrpOriginalStats::kProperty)) {
+          const auto& fields = changeForm.dynamicFields.GetAsJson();
+          const auto legacy =
+            SrpActorStats::Read(*this).ComposeMaximums(GetBaseValues());
+          persistedValues.health = legacy.health;
+          persistedValues.magicka = legacy.magicka;
+          persistedValues.stamina = legacy.stamina;
+          if (fields.contains("private.srpResourceMaximumsV1")) {
+            const auto& snapshot = fields.at("private.srpResourceMaximumsV1");
+            if (snapshot.at("schemaVersion") != 1)
+              throw std::runtime_error("SRP_RESOURCE_SNAPSHOT_VERSION");
+            auto read = [&](const char* key, float minimum) {
+              const float value = snapshot.at(key).get<float>();
+              if (!std::isfinite(value) || value < minimum || value > 100000)
+                throw std::runtime_error("SRP_RESOURCE_SNAPSHOT_CORRUPT");
+              return value;
+            };
+            persistedValues.health = read("health", 1);
+            persistedValues.magicka = read("magicka", 0);
+            persistedValues.stamina = read("stamina", 1);
           }
         }
         changeForm.actorValues = GetBaseActorValues(
           GetParent(), GetBaseId(), GetRaceId(), changeForm.templateChain);
-        if (changeForm.dynamicFields.GetAsJson().contains(SrpActorStats::kProperty) ||
-            changeForm.dynamicFields.GetAsJson().contains(SrpOriginalStats::kProperty)) {
+        if (changeForm.dynamicFields.GetAsJson().contains(
+              SrpActorStats::kProperty) ||
+            changeForm.dynamicFields.GetAsJson().contains(
+              SrpOriginalStats::kProperty)) {
           const auto maximum = GetMaximumValues();
           changeForm.actorValues.health = maximum.health;
           changeForm.actorValues.magicka = maximum.magicka;
           changeForm.actorValues.stamina = maximum.stamina;
-          changeForm.actorValues.healthPercentage = std::clamp(persistedValues.healthPercentage*persistedValues.health/std::max(maximum.health,1.f),0.f,1.f);
-          changeForm.actorValues.magickaPercentage = std::clamp(persistedValues.magickaPercentage*persistedValues.magicka/std::max(maximum.magicka,1.f),0.f,1.f);
-          changeForm.actorValues.staminaPercentage = std::clamp(persistedValues.staminaPercentage*persistedValues.stamina/std::max(maximum.stamina,1.f),0.f,1.f);
+          changeForm.actorValues.healthPercentage = std::clamp(
+            persistedValues.healthPercentage * persistedValues.health /
+              std::max(maximum.health, 1.f),
+            0.f, 1.f);
+          changeForm.actorValues.magickaPercentage = std::clamp(
+            persistedValues.magickaPercentage * persistedValues.magicka /
+              std::max(maximum.magicka, 1.f),
+            0.f, 1.f);
+          changeForm.actorValues.staminaPercentage = std::clamp(
+            persistedValues.staminaPercentage * persistedValues.stamina /
+              std::max(maximum.stamina, 1.f),
+            0.f, 1.f);
         } else if (!IsCreatedAsPlayer() && changeForm.profileId < 0 &&
-                   GetParent()->InspectSrpNpcAdmission().value("enabled", false)) {
+                   GetParent()->InspectSrpNpcAdmission().value("enabled",
+                                                               false)) {
           // Residency is not healing. Reuse the same template/base maximums
-          // while retaining the durable NPC fractions across cold/restart load.
-          changeForm.actorValues.healthPercentage = persistedValues.healthPercentage;
-          changeForm.actorValues.magickaPercentage = persistedValues.magickaPercentage;
-          changeForm.actorValues.staminaPercentage = persistedValues.staminaPercentage;
+          // while retaining the durable NPC fractions across cold/restart
+          // load.
+          changeForm.actorValues.healthPercentage =
+            persistedValues.healthPercentage;
+          changeForm.actorValues.magickaPercentage =
+            persistedValues.magickaPercentage;
+          changeForm.actorValues.staminaPercentage =
+            persistedValues.staminaPercentage;
         }
       }
     },
@@ -729,7 +777,8 @@ void MpActor::ApplyChangeForm(const MpChangeForm& newChangeForm)
 
   // We do the same in PartOne::SetUserActor for player characters
   const bool admittedNpc = !IsCreatedAsPlayer() && GetProfileId() < 0 &&
-    GetParent() && GetParent()->InspectSrpNpcAdmission().value("enabled", false);
+    GetParent() &&
+    GetParent()->InspectSrpNpcAdmission().value("enabled", false);
   // SRP 30/11: a listed exterior original saved dead still respawns (with its
   // configured delay); otherwise its corpse would pin an admission slot.
   const bool listedExterior =
@@ -1157,15 +1206,22 @@ void MpActor::SendAndSetDeathState(bool isDead, bool shouldTeleport)
       isDead ? 0.f : GetStaminaRespawnPercentage();
   });
 
-  if(isDead&&SrpActorModifiers::Managed(*this)){
-    const auto before=GetActorValues();
-    for(const auto& entry:GetActiveMagicEffects().GetEntries()){
-      if(!entry.provenance)continue; // never invent legacy dispel semantics
-      const auto id=FormDesc::FromString(entry.provenance->at("mgef").get<std::string>()).ToFormId(GetParent()->espmFiles);
-      const auto data=espm::GetData<espm::MGEF>(id,GetParent()).data;
-      if(data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel))continue;
+  if (isDead && SrpActorModifiers::Managed(*this)) {
+    const auto before = GetActorValues();
+    for (const auto& entry : GetActiveMagicEffects().GetEntries()) {
+      if (!entry.provenance)
+        continue; // never invent legacy dispel semantics
+      const auto id =
+        FormDesc::FromString(entry.provenance->at("mgef").get<std::string>())
+          .ToFormId(GetParent()->espmFiles);
+      const auto data = espm::GetData<espm::MGEF>(id, GetParent()).data;
+      if (data.IsFlagSet(espm::MGEF::Flags::NoDeathDispel))
+        continue;
       GetParent()->RemoveEffectTimer(entry.timerId);
-      EditChangeForm([&](MpChangeForm& form){form.activeMagicEffects.RemoveByStackKey(data.primaryAV,ActiveMagicEffectsMap::StackKey(entry));});
+      EditChangeForm([&](MpChangeForm& form) {
+        form.activeMagicEffects.RemoveByStackKey(
+          data.primaryAV, ActiveMagicEffectsMap::StackKey(entry));
+      });
     }
     ReconcileSrpMaximums(before);
   }
@@ -1450,7 +1506,7 @@ void MpActor::ModifyActorValuePercentage(espm::ActorValue av,
 
 void MpActor::BeforeDestroy()
 {
-  if(SrpOriginalLifecycle::Managed(*this)){
+  if (SrpOriginalLifecycle::Managed(*this)) {
     SrpOriginalLifecycle::Inspect(*this);
     GetParent()->RetainOriginalForUnload(*this);
   }
@@ -1479,15 +1535,16 @@ void MpActor::Init(WorldState* worldState, uint32_t formId, bool hasChangeForm)
 
 void MpActor::Kill(MpActor* killer, bool shouldTeleport)
 {
-  if(SrpOriginalLifecycle::Managed(*this)){
+  if (SrpOriginalLifecycle::Managed(*this)) {
     // One corpse state, selected native drops and death receipt in one world
     // record. No generic onDeath reward callback or unverified respawn timer.
     SrpOriginalLifecycle::Inspect(*this);
-    if(IsDead())return;
-    RunChangeFormTransaction([&]{
-      SendAndSetDeathState(true,false);
+    if (IsDead())
+      return;
+    RunChangeFormTransaction([&] {
+      SendAndSetDeathState(true, false);
       AddDeathItem();
-      SrpOriginalLifecycle::RecordDeath(*this,killer);
+      SrpOriginalLifecycle::RecordDeath(*this, killer);
       return true;
     });
     return;
@@ -1516,7 +1573,8 @@ void MpActor::Kill(MpActor* killer, bool shouldTeleport)
 
 void MpActor::RespawnWithDelay(bool shouldTeleport)
 {
-  if(SrpOriginalLifecycle::Managed(*this))return;
+  if (SrpOriginalLifecycle::Managed(*this))
+    return;
   spdlog::trace("MpActor::RespawnWithDelay {:x} - isRespawning: {}",
                 GetFormId(), pImpl->isRespawning);
 
@@ -1597,7 +1655,8 @@ void MpActor::RespawnWithDelay(bool shouldTeleport)
 
 void MpActor::Respawn(bool shouldTeleport)
 {
-  if(SrpOriginalLifecycle::Managed(*this))return;
+  if (SrpOriginalLifecycle::Managed(*this))
+    return;
   if (IsDead() == false) {
     return;
   }
@@ -1699,8 +1758,9 @@ void MpActor::SetRespawnTime(float time)
 
 void MpActor::SetIsDead(bool isDead)
 {
-  if(SrpOriginalLifecycle::Managed(*this)){
-    if(isDead)Kill(nullptr,false);
+  if (SrpOriginalLifecycle::Managed(*this)) {
+    if (isDead)
+      Kill(nullptr, false);
     return;
   }
   spdlog::trace("MpActor::SetIsDead {:x} - isDead: {}", GetFormId(), isDead);
@@ -1754,7 +1814,8 @@ void MpActor::DamageActorValue(espm::ActorValue av, float value)
 
 BaseActorValues MpActor::GetBaseValues() const
 {
-  if (!GetParent() || !GetParent()->HasEspm()) return {};
+  if (!GetParent() || !GetParent()->HasEspm())
+    return {};
   const auto* balance = GetParent()->GetSrpCombatBalance();
   if (const auto original = SrpOriginalStats::Read(*this)) {
     // SRP E2: originals keep their frozen snapshot unless the table is chosen.
@@ -1779,47 +1840,68 @@ BaseActorValues MpActor::GetBaseValues() const
 
 nlohmann::json MpActor::ApplySrpOriginalStats()
 {
-  const auto proposed=SrpOriginalStats::Preview(*this);
-  const auto& fields=GetDynamicFields().GetAsJson();
-  const bool duplicate=fields.contains(SrpOriginalStats::kProperty);
+  const auto proposed = SrpOriginalStats::Preview(*this);
+  const auto& fields = GetDynamicFields().GetAsJson();
+  const bool duplicate = fields.contains(SrpOriginalStats::kProperty);
   if (duplicate) {
-    SrpOriginalStats::Read(*this); // Never normalize or bless a corrupt receipt.
-    if (!SrpOriginalStats::SameSnapshot(fields.at(SrpOriginalStats::kProperty),proposed))
+    SrpOriginalStats::Read(
+      *this); // Never normalize or bless a corrupt receipt.
+    if (!SrpOriginalStats::SameSnapshot(fields.at(SrpOriginalStats::kProperty),
+                                        proposed))
       throw std::runtime_error("SRP_ORIGINAL_STATS_MIGRATION_REQUIRED");
   }
   if (!duplicate) {
-    const auto before=GetMaximumValues();auto values=GetActorValues();
-    const auto& m=proposed.at("maximums");
-    const float health=m.at("health"),magicka=m.at("magicka"),stamina=m.at("stamina");
-    auto preserve=[](float fraction,float oldMax,float newMax){
-      if(!std::isfinite(fraction)||fraction<0||fraction>1||!std::isfinite(oldMax)||oldMax<0)
-        throw std::runtime_error("SRP_ORIGINAL_STATS_CURRENT_RESOURCE_CORRUPT");
-      if(fraction*oldMax>newMax+0.0001f)
-        throw std::runtime_error("SRP_ORIGINAL_STATS_RESOURCE_WOULD_BE_CLIPPED");
-      return std::clamp(fraction*oldMax/std::max(newMax,1.f),0.f,1.f);
+    const auto before = GetMaximumValues();
+    auto values = GetActorValues();
+    const auto& m = proposed.at("maximums");
+    const float health = m.at("health"), magicka = m.at("magicka"),
+                stamina = m.at("stamina");
+    auto preserve = [](float fraction, float oldMax, float newMax) {
+      if (!std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
+          !std::isfinite(oldMax) || oldMax < 0)
+        throw std::runtime_error(
+          "SRP_ORIGINAL_STATS_CURRENT_RESOURCE_CORRUPT");
+      if (fraction * oldMax > newMax + 0.0001f)
+        throw std::runtime_error(
+          "SRP_ORIGINAL_STATS_RESOURCE_WOULD_BE_CLIPPED");
+      return std::clamp(fraction * oldMax / std::max(newMax, 1.f), 0.f, 1.f);
     };
-    values.healthPercentage=preserve(values.healthPercentage,before.health,health);
-    values.magickaPercentage=preserve(values.magickaPercentage,before.magicka,magicka);
-    values.staminaPercentage=preserve(values.staminaPercentage,before.stamina,stamina);
-    values.health=health;values.magicka=magicka;values.stamina=stamina;
-    RunChangeFormTransaction([&]{
-      EditChangeForm([&](MpChangeForm& form){
-        form.actorValues=values;
-        form.dynamicFields.SetValueDump(SrpOriginalStats::kProperty,proposed.dump());
+    values.healthPercentage =
+      preserve(values.healthPercentage, before.health, health);
+    values.magickaPercentage =
+      preserve(values.magickaPercentage, before.magicka, magicka);
+    values.staminaPercentage =
+      preserve(values.staminaPercentage, before.stamina, stamina);
+    values.health = health;
+    values.magicka = magicka;
+    values.stamina = stamina;
+    RunChangeFormTransaction([&] {
+      EditChangeForm([&](MpChangeForm& form) {
+        form.actorValues = values;
+        form.dynamicFields.SetValueDump(SrpOriginalStats::kProperty,
+                                        proposed.dump());
       });
       return true;
     });
-    NetSendChangeValues(values,std::nullopt);
+    NetSendChangeValues(values, std::nullopt);
   }
-  const auto generation=GetParent()->GetChangeFormGeneration(GetFormId());
-  return {{"snapshot",duplicate?fields.at(SrpOriginalStats::kProperty):proposed},{"duplicate",duplicate},{"generation",generation},
-    {"saved",generation>0&&GetParent()->IsChangeFormSaved(GetFormId(),generation)}};
+  const auto generation = GetParent()->GetChangeFormGeneration(GetFormId());
+  return { { "snapshot",
+             duplicate ? fields.at(SrpOriginalStats::kProperty) : proposed },
+           { "duplicate", duplicate },
+           { "generation", generation },
+           { "saved",
+             generation > 0 &&
+               GetParent()->IsChangeFormSaved(GetFormId(), generation) } };
 }
 
 BaseActorValues MpActor::GetMaximumValues() const
 {
-  const auto permanent=SrpActorStats::Read(*this).ComposeMaximums(GetBaseValues());
-  return SrpActorModifiers::Managed(*this)?SrpActorModifiers::Read(*this).Compose(permanent):permanent;
+  const auto permanent =
+    SrpActorStats::Read(*this).ComposeMaximums(GetBaseValues());
+  return SrpActorModifiers::Managed(*this)
+    ? SrpActorModifiers::Read(*this).Compose(permanent)
+    : permanent;
 }
 
 // Inserted into MpActor.cpp by the frozen-source patcher.
@@ -1830,7 +1912,8 @@ void MpActor::ApplySrpActorStats(const nlohmann::json& input)
     throw std::runtime_error("SRP_STATS_CANONICAL_PROJECTION_REQUIRED");
   }
   auto proposed = SrpActorStats::FromProjection(input);
-  const auto canonical = SrpActorStats::FromProjection(fields.at("srpProgression"));
+  const auto canonical =
+    SrpActorStats::FromProjection(fields.at("srpProgression"));
   if (!proposed.SameProjection(canonical) ||
       proposed.profileId != std::to_string(GetProfileId()) ||
       !fields.contains("srpActiveCharacterId") ||
@@ -1841,7 +1924,8 @@ void MpActor::ApplySrpActorStats(const nlohmann::json& input)
   if (before.characterId == proposed.characterId &&
       before.profileId == proposed.profileId) {
     if (before.revision > proposed.revision ||
-        (before.revision == proposed.revision && !before.SameProjection(proposed))) {
+        (before.revision == proposed.revision &&
+         !before.SameProjection(proposed))) {
       throw std::runtime_error("SRP_STATS_REVISION_CONFLICT");
     }
   }
@@ -1850,33 +1934,37 @@ void MpActor::ApplySrpActorStats(const nlohmann::json& input)
     return;
   }
   const auto oldMaximums = GetMaximumValues();
-  const auto modifiers=SrpActorModifiers::Read(*this,true);
-  if(proposed.enabled&&!modifiers.complete)throw std::runtime_error("SRP_MODIFIER_CONDITIONS_REQUIRE_REVIEW");
-  const auto newMaximums = modifiers.Compose(proposed.ComposeMaximums(GetBaseValues()));
+  const auto modifiers = SrpActorModifiers::Read(*this, true);
+  if (proposed.enabled && !modifiers.complete)
+    throw std::runtime_error("SRP_MODIFIER_CONDITIONS_REQUIRE_REVIEW");
+  const auto newMaximums =
+    modifiers.Compose(proposed.ComposeMaximums(GetBaseValues()));
   auto values = GetActorValues();
   const auto keepAbsolute = [](float percentage, float oldMax, float newMax) {
     return std::clamp(percentage * oldMax / std::max(newMax, 1.f), 0.f, 1.f);
   };
-  values.healthPercentage = keepAbsolute(values.healthPercentage,
-                                        oldMaximums.health, newMaximums.health);
-  values.magickaPercentage = keepAbsolute(values.magickaPercentage,
-                                         oldMaximums.magicka, newMaximums.magicka);
-  values.staminaPercentage = keepAbsolute(values.staminaPercentage,
-                                         oldMaximums.stamina, newMaximums.stamina);
+  values.healthPercentage = keepAbsolute(
+    values.healthPercentage, oldMaximums.health, newMaximums.health);
+  values.magickaPercentage = keepAbsolute(
+    values.magickaPercentage, oldMaximums.magicka, newMaximums.magicka);
+  values.staminaPercentage = keepAbsolute(
+    values.staminaPercentage, oldMaximums.stamina, newMaximums.stamina);
   values.health = newMaximums.health;
   values.magicka = newMaximums.magicka;
   values.stamina = newMaximums.stamina;
   // Projection + resource percentages have ONE change-form mutation. The
   // caller must still wait for the existing durable saved-generation ACK.
   EditChangeForm([&](MpChangeForm& form) {
-    form.dynamicFields.SetValueDump(SrpActorStats::kProperty,
-      nlohmann::json({ { "schemaVersion", 1 }, { "enabled", proposed.enabled },
-                       { "projection", proposed.ToJson() } }).dump());
+    form.dynamicFields.SetValueDump(
+      SrpActorStats::kProperty,
+      nlohmann::json({ { "schemaVersion", 1 },
+                       { "enabled", proposed.enabled },
+                       { "projection", proposed.ToJson() } })
+        .dump());
     form.actorValues = values;
   });
   NetSendChangeValues(values, std::nullopt);
 }
-
 
 void MpActor::DropItem(const uint32_t baseId, const Inventory::Entry& entry)
 {
@@ -2098,19 +2186,30 @@ void MpActor::SetActorValues(const ActorValues& actorValues)
 void MpActor::ReconcileSrpMaximums(const ActorValues& before)
 {
   SrpActorModifiers::ReconcileOrigins(*this);
-  const auto maximum=GetMaximumValues();auto values=GetActorValues();
-  if(maximum.health==before.health&&maximum.magicka==before.magicka&&maximum.stamina==before.stamina)return;
-  auto keep=[](float pct,float oldMax,float newMax){return std::clamp(pct*oldMax/std::max(newMax,1.f),0.f,1.f);};
-  values.healthPercentage=keep(before.healthPercentage,before.health,maximum.health);
-  values.magickaPercentage=keep(before.magickaPercentage,before.magicka,maximum.magicka);
-  values.staminaPercentage=keep(before.staminaPercentage,before.stamina,maximum.stamina);
-  values.health=maximum.health;values.magicka=maximum.magicka;values.stamina=maximum.stamina;
-  EditChangeForm([&](MpChangeForm& form){form.actorValues=values;});
-  NetSendChangeValues(values,std::nullopt);
+  const auto maximum = GetMaximumValues();
+  auto values = GetActorValues();
+  if (maximum.health == before.health && maximum.magicka == before.magicka &&
+      maximum.stamina == before.stamina)
+    return;
+  auto keep = [](float pct, float oldMax, float newMax) {
+    return std::clamp(pct * oldMax / std::max(newMax, 1.f), 0.f, 1.f);
+  };
+  values.healthPercentage =
+    keep(before.healthPercentage, before.health, maximum.health);
+  values.magickaPercentage =
+    keep(before.magickaPercentage, before.magicka, maximum.magicka);
+  values.staminaPercentage =
+    keep(before.staminaPercentage, before.stamina, maximum.stamina);
+  values.health = maximum.health;
+  values.magicka = maximum.magicka;
+  values.stamina = maximum.stamina;
+  EditChangeForm([&](MpChangeForm& form) { form.actorValues = values; });
+  NetSendChangeValues(values, std::nullopt);
 }
 
 void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
-                               bool durationOverriden,const nlohmann::json* provenance)
+                               bool durationOverriden,
+                               const nlohmann::json* provenance)
 {
   WorldState* worldState = GetParent();
   auto data = espm::GetData<espm::MGEF>(effect.effectId, worldState).data;
@@ -2133,7 +2232,8 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
   spdlog::trace("Actor value in ApplyMagicEffect(): {}",
                 static_cast<std::underlying_type_t<espm::ActorValue>>(av));
 
-  if (SrpActorModifiers::Apply(*this,effect,durationOverriden,provenance)) return;
+  if (SrpActorModifiers::Apply(*this, effect, durationOverriden, provenance))
+    return;
 
   const bool isValue = av == espm::ActorValue::Health ||
     av == espm::ActorValue::Stamina || av == espm::ActorValue::Magicka;
@@ -2186,25 +2286,34 @@ void MpActor::ApplyMagicEffect(espm::Effects::Effect& effect, bool hasSweetpie,
         Viet::TimeUtils::To<std::chrono::milliseconds>(effect.duration);
     }
     uint32_t timerId;
-    std::weak_ptr<MpForm> timerOwner=worldState->LookupFormByIdNoLoad(formId);
+    std::weak_ptr<MpForm> timerOwner =
+      worldState->LookupFormByIdNoLoad(formId);
     worldState->SetEffectTimer(duration, &timerId)
-      .Then([formId, actorValue = av, worldState,timerOwner,endTime,effectId=effect.effectId](Viet::Void) {
-        auto actor=timerOwner.lock(),current=worldState->LookupFormByIdNoLoad(formId);
-        if(!actor||actor.get()!=current.get()||!actor->AsActor())return;
-        const auto active=actor->AsActor()->GetActiveMagicEffects().Get(actorValue);
-        if(active&&active->get().endTime==endTime&&active->get().data.effectId==effectId)actor->AsActor()->RemoveMagicEffect(actorValue);
+      .Then([formId, actorValue = av, worldState, timerOwner, endTime,
+             effectId = effect.effectId](Viet::Void) {
+        auto actor = timerOwner.lock(),
+             current = worldState->LookupFormByIdNoLoad(formId);
+        if (!actor || actor.get() != current.get() || !actor->AsActor())
+          return;
+        const auto active =
+          actor->AsActor()->GetActiveMagicEffects().Get(actorValue);
+        if (active && active->get().endTime == endTime &&
+            active->get().data.effectId == effectId)
+          actor->AsActor()->RemoveMagicEffect(actorValue);
       });
 
     ActiveMagicEffectsMap::Entry entry{ timerId, effect, endTime };
     // Legacy rate/multiplier storage has one row per AV and must keep its
     // original stacking semantics; provenance records that policy explicitly.
-    if(provenance)entry.provenance=*provenance;
+    if (provenance)
+      entry.provenance = *provenance;
     if (activeEffects.Has(av)) {
       const ActiveMagicEffectsMap::Entry& entry =
         activeEffects.Get(av).value().get();
       // Managed transactions may roll back this replacement. Old callbacks
       // check effect+expiry, so retaining them also preserves aborted recasts.
-      if(!SrpActorModifiers::Managed(*this))worldState->RemoveEffectTimer(entry.timerId);
+      if (!SrpActorModifiers::Managed(*this))
+        worldState->RemoveEffectTimer(entry.timerId);
     }
     EditChangeForm([av, pEntry = &entry](MpChangeForm& changeForm) {
       changeForm.activeMagicEffects.Add(av, *pEntry);
@@ -2247,10 +2356,14 @@ void MpActor::ApplyMagicEffects(std::vector<espm::Effects::Effect>& effects,
 void MpActor::RemoveMagicEffect(const espm::ActorValue actorValue)
 {
   try {
-    if(SrpActorModifiers::Managed(*this)&&SrpActorModifiers::Supported(actorValue)){
-      const auto before=GetActorValues();
-      EditChangeForm([&](MpChangeForm& form){form.activeMagicEffects.Remove(actorValue);});
-      ReconcileSrpMaximums(before);return;
+    if (SrpActorModifiers::Managed(*this) &&
+        SrpActorModifiers::Supported(actorValue)) {
+      const auto before = GetActorValues();
+      EditChangeForm([&](MpChangeForm& form) {
+        form.activeMagicEffects.Remove(actorValue);
+      });
+      ReconcileSrpMaximums(before);
+      return;
     }
     const ActorValues baseActorValues = GetBaseActorValues(
       GetParent(), GetBaseId(), GetRaceId(), ChangeForm().templateChain);
@@ -2272,14 +2385,21 @@ void MpActor::RemoveAllMagicEffects()
       GetParent(), GetBaseId(), GetRaceId(), ChangeForm().templateChain);
     if (SrpActorModifiers::Managed(*this)) {
       const auto current = GetActorValues();
-      EditChangeForm([](MpChangeForm& form){form.activeMagicEffects.Clear();});
+      EditChangeForm(
+        [](MpChangeForm& form) { form.activeMagicEffects.Clear(); });
       const auto maximum = GetMaximumValues();
       baseActorValues.health = maximum.health;
       baseActorValues.magicka = maximum.magicka;
       baseActorValues.stamina = maximum.stamina;
-      baseActorValues.healthPercentage = std::clamp(current.healthPercentage*current.health/maximum.health,0.f,1.f);
-      baseActorValues.magickaPercentage = std::clamp(current.magickaPercentage*current.magicka/std::max(maximum.magicka,1.f),0.f,1.f);
-      baseActorValues.staminaPercentage = std::clamp(current.staminaPercentage*current.stamina/maximum.stamina,0.f,1.f);
+      baseActorValues.healthPercentage = std::clamp(
+        current.healthPercentage * current.health / maximum.health, 0.f, 1.f);
+      baseActorValues.magickaPercentage =
+        std::clamp(current.magickaPercentage * current.magicka /
+                     std::max(maximum.magicka, 1.f),
+                   0.f, 1.f);
+      baseActorValues.staminaPercentage = std::clamp(
+        current.staminaPercentage * current.stamina / maximum.stamina, 0.f,
+        1.f);
     }
     SetActorValues(baseActorValues);
     EditChangeForm(
@@ -2301,9 +2421,13 @@ void MpActor::ReapplyMagicEffects()
   const bool hasSweetpie = std::any_of(
     modFiles.begin(), modFiles.end(),
     [](std::string_view fileName) { return fileName == "SweetPie.esp"; });
-  for(auto& entry:activeEffects){
-    if(entry.provenance)entry.data.effectId=FormDesc::FromString(entry.provenance->at("mgef").get<std::string>()).ToFormId(GetParent()->espmFiles);
-    ApplyMagicEffect(entry.data,hasSweetpie,true,entry.provenance?&*entry.provenance:nullptr);
+  for (auto& entry : activeEffects) {
+    if (entry.provenance)
+      entry.data.effectId =
+        FormDesc::FromString(entry.provenance->at("mgef").get<std::string>())
+          .ToFormId(GetParent()->espmFiles);
+    ApplyMagicEffect(entry.data, hasSweetpie, true,
+                     entry.provenance ? &*entry.provenance : nullptr);
   }
 }
 

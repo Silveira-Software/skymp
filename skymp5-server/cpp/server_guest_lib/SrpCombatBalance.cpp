@@ -25,7 +25,7 @@ const Json& JsonObject(const Json& parent, const char* key)
 }
 
 float JsonNumber(const Json& parent, const char* key, float minimum,
-             float maximum)
+                 float maximum)
 {
   if (!parent.contains(key) || !parent.at(key).is_number())
     Fail(std::string("INVALID_") + key);
@@ -144,9 +144,9 @@ std::shared_ptr<SrpCombatBalance> SrpCombatBalance::Parse(
     } catch (...) {
       base = 0;
     }
-    const auto lookup =
-      base > 7 && world.HasEspm() ? world.GetEspm().GetBrowser().LookupById(base)
-                                  : espm::LookupResult{};
+    const auto lookup = base > 7 && world.HasEspm()
+      ? world.GetEspm().GetBrowser().LookupById(base)
+      : espm::LookupResult{};
     if (!lookup.rec || lookup.rec->GetType() != "NPC_") {
       ++out->skippedBases;
       continue;
@@ -280,7 +280,7 @@ float SrpCombatBalance::ConcentrationPulse(uint32_t caster, uint32_t target,
   if (lastPulse.size() > 4096) {
     for (auto it = lastPulse.begin(); it != lastPulse.end();) {
       it = now - it->second > std::chrono::seconds(30) ? lastPulse.erase(it)
-                                                        : std::next(it);
+                                                       : std::next(it);
     }
   }
   const PulseKey key{ caster, target, spell };
