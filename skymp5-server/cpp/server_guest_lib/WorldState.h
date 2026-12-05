@@ -7,9 +7,9 @@
 #include "MpForm.h"
 #include "MpObjectReference.h"
 #include "NiPoint3.h"
+#include "PartOneListener.h"
 #include "SrpCollision.h"
 #include "SrpOriginalImpact.h"
-#include "PartOneListener.h"
 #include "condition_functions/ConditionFunctionMap.h"
 #include "libespm/Loader.h"
 #include "papyrus-vm/VirtualMachine.h"
@@ -26,12 +26,14 @@
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 
 #ifdef AddForm
 #  undef AddForm
 #endif
 
 class MpActor;
+struct SrpCombatBalance;
 class FormCallbacks;
 class MpChangeForm;
 namespace Viet {
@@ -100,7 +102,8 @@ public:
   void ConfigureSrpNpcAdmission(const nlohmann::json& config);
   nlohmann::json InspectSrpNpcAdmission() const;
   bool IsSrpOriginalControlled(uint32_t formId);
-  void CheckSrpNpcMovement(uint32_t formId,const FormDesc& location,const NiPoint3& pos);
+  void CheckSrpNpcMovement(uint32_t formId, const FormDesc& location,
+                           const NiPoint3& pos);
   std::vector<uint32_t> GetLoadedActors(uint32_t modIndex) const;
   void ReleaseSrpNpcAdmission(uint32_t formId);
   void RetainSrpNpcTombstone(const MpChangeForm& image);
@@ -110,15 +113,25 @@ public:
   // SRP 30/11: explicit list of exterior original ACHRs the server loads even
   // when the plugin keeps spawnInExterior=false (srpExteriorOriginalsV1).
   void ConfigureSrpExteriorOriginals(const nlohmann::json& config);
+  // SRP E2 (04/12): srpCombatBalanceV1. Null = old combat formulas unchanged.
+  void ConfigureSrpCombatBalance(const nlohmann::json& config);
+  const SrpCombatBalance* GetSrpCombatBalance() const noexcept
+  {
+    return srpCombatBalance.get();
+  }
+  std::shared_ptr<const SrpCombatBalance> srpCombatBalance;
   bool IsSrpExteriorOriginal(uint32_t formId) const;
-  std::optional<float> SrpExteriorOriginalRespawnSeconds(uint32_t formId) const;
+  std::optional<float> SrpExteriorOriginalRespawnSeconds(
+    uint32_t formId) const;
   bool SrpNpcDeathToListeners() const;
   void TickSrpNpcLiveUnload();
-  bool CanSrpNpcHost(const MpObjectReference& remote, const MpActor& host) const;
+  bool CanSrpNpcHost(const MpObjectReference& remote,
+                     const MpActor& host) const;
   bool IsSrpNpcSuspending(uint32_t formId) const;
   void NotifySrpNpcConnection(uint32_t userId, bool connected);
-  void InstallSrpCollisionScene(std::shared_ptr<const SrpCollision::Scene> scene,
-                                const nlohmann::json& config = {});
+  void InstallSrpCollisionScene(
+    std::shared_ptr<const SrpCollision::Scene> scene,
+    const nlohmann::json& config = {});
   std::shared_ptr<const SrpCollision::Scene> GetSrpCollisionScene() const;
   std::optional<SrpOriginalImpact::Frame> CaptureSrpOriginalImpactFrame(
     const MpActor& attacker, const MpActor& target);
@@ -285,6 +298,9 @@ public:
   std::shared_ptr<spdlog::logger> logger;
   std::vector<std::shared_ptr<PartOneListener>> listeners;
   std::unordered_map<uint32_t, uint32_t> hosters;
+  // SRP 04/12: atores guiados pelo servidor (SrpServerAi). Nenhum cliente
+  // hospeda.
+  std::unordered_set<uint32_t> srpServerDriven;
   std::unordered_map<uint32_t, std::map<uint32_t, float>>
     activationChildsByActivationParent;
   std::vector<std::optional<std::chrono::system_clock::time_point>>
@@ -326,8 +342,9 @@ private:
                          const std::vector<const MpActor*>& observers) const;
   bool SrpNpcCanSuspend(const MpActor& actor);
   void ReleaseSrpNpcHost(uint32_t formId);
-  std::string SrpNpcRegion(const FormDesc& location,const NiPoint3& pos) const;
-  std::string SrpNpcSource(uint32_t formId,uint32_t baseId) const;
+  std::string SrpNpcRegion(const FormDesc& location,
+                           const NiPoint3& pos) const;
+  std::string SrpNpcSource(uint32_t formId, uint32_t baseId) const;
   bool AttachEspmRecord(const espm::CombineBrowser& br,
                         const espm::RecordHeader* record,
                         const espm::IdMapping& mapping,

@@ -91,6 +91,9 @@ public:
   {
     uint32_t effectFormId = 0;
     const EFIT* effectItem = nullptr;
+    // SRP E2: true when CTDA conditions follow this effect (e.g. a perk-gated
+    // Disintegrate/Intense Flames entry). Unconditional effects keep false.
+    bool hasConditions = false;
   };
 #pragma pack(pop)
 

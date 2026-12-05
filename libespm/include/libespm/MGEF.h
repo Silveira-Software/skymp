@@ -101,6 +101,9 @@ public:
   struct Data
   {
     DATA data;
+    // SRP E2: true when the effect record carries CTDA conditions (e.g. the
+    // perk-gated Disintegrate on Sparks).
+    bool hasConditions = false;
   };
 
   Data GetData(CompressedFieldsCache& compressedFieldsCache) const noexcept;
