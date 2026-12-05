@@ -4,8 +4,11 @@
 #include "libespm/CTDA.h"
 #include "libespm/LookupResult.h"
 #include <map>
+#include <optional>
+#include <set>
 #include <vector>
 class MpActor;
+class WorldState;
 struct SrpActorModifiers
 {
   bool complete=true;
@@ -16,6 +19,12 @@ struct SrpActorModifiers
   static bool Managed(const MpActor& actor);
   static bool Supported(espm::ActorValue av);
   enum class ConditionResult { Inactive, Active, Unknown };
+  // SRP perk ledger written by the gamemode (Fase 1).
+  static constexpr const char* kPerkAuthorityProperty="private.srpPerkAuthorityV1";
+  // Global formIds of the subject's perks when its ledger is valid for its
+  // current profile/character (the CTDA 448 rule); nullopt = no authority.
+  // FormDescs resolve against world (the caller's world, as in CTDA 448).
+  static std::optional<std::set<uint32_t>> ReadPerkLedger(const MpActor& subject,WorldState* world);
   // Unknown is never treated as false/true: the projection must stay gated.
   static ConditionResult EvaluateConditions(const MpActor& actor,
     const espm::LookupResult& owner, const std::vector<espm::CTDA>& conditions,

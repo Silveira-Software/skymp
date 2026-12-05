@@ -34,6 +34,7 @@
 
 class MpActor;
 struct SrpCombatBalance;
+struct SrpPerkCombat;
 class FormCallbacks;
 class MpChangeForm;
 namespace Viet {
@@ -119,6 +120,13 @@ public:
     return srpCombatBalance.get();
   }
   std::shared_ptr<const SrpCombatBalance> srpCombatBalance;
+  // SRP perks Fase 2 (04/12): srpPerkCombatV1. Null = perks do not touch damage.
+  void ConfigureSrpPerkCombat(const nlohmann::json& config);
+  const SrpPerkCombat* GetSrpPerkCombat() const noexcept
+  {
+    return srpPerkCombat.get();
+  }
+  std::shared_ptr<const SrpPerkCombat> srpPerkCombat;
   bool IsSrpExteriorOriginal(uint32_t formId) const;
   std::optional<float> SrpExteriorOriginalRespawnSeconds(uint32_t formId) const;
   bool SrpNpcDeathToListeners() const;

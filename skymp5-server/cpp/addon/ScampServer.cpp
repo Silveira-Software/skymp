@@ -428,6 +428,8 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       partOne->worldState.ConfigureSrpExteriorOriginals(serverSettings.at("srpExteriorOriginalsV1"));
     if (serverSettings.contains("srpCombatBalanceV1"))
       partOne->worldState.ConfigureSrpCombatBalance(serverSettings.at("srpCombatBalanceV1"));
+    if (serverSettings.contains("srpPerkCombatV1"))
+      partOne->worldState.ConfigureSrpPerkCombat(serverSettings.at("srpPerkCombatV1"));
     if (serverSettings.contains("srpCollisionV1") && serverSettings.at("srpCollisionV1").value("enabled", false)) {
       partOne->worldState.InstallSrpCollisionScene(
         SrpCollision::LoadServerScene(serverSettings.at("srpCollisionV1"), pluginPaths).scene,
