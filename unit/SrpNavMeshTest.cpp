@@ -1,8 +1,13 @@
 #include "SrpNavMesh.h"
 #include "TestUtils.hpp"
+#include "libespm/BrowserInfo.h"
+#include "libespm/CombineBrowser.h"
 #include "libespm/Loader.h"
+#include "libespm/RecordHeaderAccess.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -19,7 +24,8 @@ using RawTri = SrpNavMesh::RawTri;
 // testar os dois sentidos.
 void BuildGrid(SrpNavMesh& nav, uint32_t world, uint32_t formId, int n,
                float step, float z, float x0,
-               const std::function<bool(int, int)>& blocked)
+               const std::function<bool(int, int)>& blocked, int16_t gx = 0,
+               const std::vector<SrpNavMesh::RawDoor>& doors = {})
 {
   std::vector<V3> verts;
   for (int j = 0; j <= n; ++j)
@@ -58,7 +64,7 @@ void BuildGrid(SrpNavMesh& nav, uint32_t world, uint32_t formId, int n,
         tris[it->second.first].edge[it->second.second] = int16_t(t);
       }
     }
-  nav.AddMesh(world, true, 0, 0, formId, verts, tris, {});
+  nav.AddMesh(world, true, gx, 0, formId, verts, tris, {}, doors);
 }
 
 bool InRect(float x, float y, float x0, float y0, float x1, float y1)
@@ -245,4 +251,419 @@ TEST_CASE("SrpNavMesh: triangle budget refuses new cells", "[srp-nav]")
   REQUIRE(st.budgetHits > 0);
   REQUIRE(st.loadedMeshes <= 8);
   REQUIRE(hits <= 2);
+}
+
+// ---------------------------------------------------------------------------
+// SRP 05/12 (fase 2-base): descarga, interiores, bloqueios, portas, orçamento
+namespace {
+int16_t TestCellOf(float v)
+{
+  return int16_t(std::floor(v / 4096.f));
+}
+
+// Células de interior com navmesh (formId da célula -> quantas NAVM).
+std::map<uint32_t, int> InteriorNavCounts()
+{
+  auto& br = GetEspmLoader().GetBrowser();
+  std::map<uint32_t, int> out;
+  const auto perFile = br.GetRecordsByType("NAVM");
+  for (size_t i = 0; i < perFile.size(); ++i) {
+    const espm::BrowserInfo info(&br, uint8_t(i));
+    for (const auto* rec : *perFile[i]) {
+      espm::CompressedFieldsCache cache;
+      espm::RecordHeaderAccess::IterateFields(
+        rec,
+        [&](const char* type, uint32_t size, const char* data) {
+          if (std::memcmp(type, "NVNM", 4) != 0 || size < 16)
+            return;
+          uint32_t world, cell;
+          std::memcpy(&world, data + 8, 4);
+          std::memcpy(&cell, data + 12, 4);
+          if (world != 0)
+            return;
+          const uint32_t id = info.ToGlobalId(cell);
+          const auto look = br.LookupById(id);
+          if (look.rec && look.rec->GetType() == "CELL")
+            ++out[id];
+        },
+        cache);
+    }
+  }
+  return out;
+}
+}
+
+TEST_CASE("SrpNavMesh: LRU unload keeps anchors and recent cells (synthetic)",
+          "[srp-nav]")
+{
+  SrpNavMesh nav(nullptr, 1000000);
+  for (int16_t gx = 0; gx < 10; ++gx)
+    BuildGrid(
+      nav, 0x3c, 0x200 + gx, 10, 100.f, 0.f, gx * 4096.f,
+      [](int, int) { return false; }, gx);
+  REQUIRE(nav.GetStats().triangles == 2000);
+  // usa as células em ordem (NavZ toca a célula e as vizinhas)
+  for (int gx = 0; gx < 10; ++gx)
+    REQUIRE(nav.NavZ(0x3c, gx * 4096.f + 500.f, 500.f, 0.f));
+  REQUIRE(nav.NavZ(0x3c, 3 * 4096.f + 500.f, 500.f, 0.f)); // 3 = recente
+  nav.SetAnchors({ { 0x3c, 7 * 4096.f + 500.f, 500.f } });
+  SrpNavLimits l;
+  l.maxTriangles = 1000; // alto 900, baixo 750
+  l.keepRadiusCells = 0;
+  nav.SetLimits(l);
+  const uint32_t n = nav.Maintain();
+  const auto st = nav.GetStats();
+  REQUIRE(n == 7);
+  REQUIRE(st.unloadedCells == 7);
+  REQUIRE(st.unloadedTriangles == 1400);
+  REQUIRE(st.triangles == 600);
+  REQUIRE(st.loadedCells == 3);
+  REQUIRE(st.unloadPasses == 1);
+  REQUIRE(st.protectedCells == 1);
+  REQUIRE(nav.IsCellLoaded(0x3c, 7, 0));  // âncora: nunca sai
+  REQUIRE(nav.IsCellLoaded(0x3c, 3, 0));  // usada por último
+  REQUIRE(!nav.IsCellLoaded(0x3c, 0, 0)); // mais antiga
+  REQUIRE(!nav.IsCellLoaded(0x3c, 1, 0));
+  // abaixo do teto: não descarrega mais
+  REQUIRE(nav.Maintain() == 0);
+  // o que ficou continua achando caminho
+  const auto r = nav.FindPath(0x3c, { 3 * 4096.f + 50, 50, 0 },
+                              { 3 * 4096.f + 950, 950, 0 }, 5000);
+  REQUIRE(r.complete);
+  // slot reaproveitado: malha nova entra no lugar de uma descarregada
+  BuildGrid(
+    nav, 0x3c, 0x300, 10, 100.f, 0.f, 20 * 4096.f,
+    [](int, int) { return false; }, 20);
+  REQUIRE(nav.GetStats().loadedMeshes == 4);
+  REQUIRE(nav
+            .FindPath(0x3c, { 20 * 4096.f + 50, 50, 0 },
+                      { 20 * 4096.f + 950, 950, 0 }, 5000)
+            .complete);
+}
+
+TEST_CASE("SrpNavMesh: real map walk stays under the cap and keeps anchors",
+          "[srp-nav]")
+{
+  SrpNavMesh nav(&GetEspmLoader().GetBrowser());
+  SrpNavLimits l;
+  l.maxTriangles = 60000;
+  l.keepRadiusCells = 1;
+  nav.SetLimits(l);
+  // âncora (um jogador) perto de Whiterun: o primeiro ponto com navmesh
+  float ax = 0, ay = 0;
+  for (int s = 0; s < 64 && ax == 0; ++s) {
+    const float x = 3 * 4096.f + 512.f * (s % 8),
+                y = -4 * 4096.f + 512.f * (s / 8);
+    if (nav.NavZ(0x3c, x, y, 0.f, 1e6f)) {
+      ax = x;
+      ay = y;
+    }
+  }
+  REQUIRE(ax != 0);
+  nav.SetAnchors({ { 0x3c, ax, ay } });
+  const int16_t acx = TestCellOf(ax), acy = TestCellOf(ay);
+  REQUIRE(nav.IsCellLoaded(0x3c, acx, acy));
+
+  uint32_t peak = 0;
+  int hits = 0, asked = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int cx = -30; cx <= 40; cx += 1)
+    for (int cy = -20; cy <= 20; cy += 5) {
+      ++asked;
+      if (nav.NavZ(0x3c, cx * 4096.f + 2048.f, cy * 4096.f + 2048.f, 0.f,
+                   1e6f))
+        ++hits;
+      const auto st = nav.GetStats();
+      peak = std::max(peak, st.triangles);
+      REQUIRE(nav.IsCellLoaded(0x3c, acx, acy));
+    }
+  const double ms = std::chrono::duration<double, std::milli>(
+                      std::chrono::steady_clock::now() - t0)
+                      .count();
+  const auto st = nav.GetStats();
+  std::cout << "[srp-nav] walk: " << asked << " points, hits " << hits
+            << ", peak " << peak << " tris, now " << st.triangles << " tris / "
+            << st.loadedCells << " cells / " << (st.bytes / 1024) << " KiB ("
+            << (st.triangles ? st.bytes / st.triangles : 0)
+            << " B/tri), loaded " << st.loadedCellsTotal << " unloaded "
+            << st.unloadedCells << " in " << st.unloadPasses << " passes ("
+            << st.unloadMs << " ms), protected " << st.protectedCells
+            << ", total " << ms << " ms" << std::endl;
+  REQUIRE(hits > 100);
+  REQUIRE(st.unloadedCells > 50);
+  REQUIRE(peak <= l.maxTriangles + 20000); // teto duro + no máximo 1 carga
+  REQUIRE(st.badMeshes == 0);
+
+  // depois de descarregar e recarregar: caminhos continuam no chão
+  int complete = 0, tried = 0;
+  for (int s = 0; s < 12; ++s) {
+    const V3 a{ ax - 1500.f + 250.f * s, ay - 1200.f, 0.f };
+    const V3 b{ ax + 1500.f - 250.f * s, ay + 1200.f, 0.f };
+    auto za = nav.NavZ(0x3c, a[0], a[1], 0.f, 1e6f);
+    auto zb = nav.NavZ(0x3c, b[0], b[1], 0.f, 1e6f);
+    if (!za || !zb)
+      continue;
+    ++tried;
+    const auto r =
+      nav.FindPath(0x3c, { a[0], a[1], za->z }, { b[0], b[1], zb->z }, 3000);
+    REQUIRE(r.found);
+    if (r.complete)
+      ++complete;
+    for (const auto& p : r.points)
+      REQUIRE(nav.NavZ(0x3c, p[0], p[1], p[2], 2.f));
+  }
+  std::cout << "[srp-nav] paths after unload: " << complete << "/" << tried
+            << std::endl;
+  REQUIRE(tried >= 4);
+  REQUIRE(complete * 10 >= tried * 7);
+}
+
+TEST_CASE("SrpNavMesh: real interior navmesh (cell by formId)", "[srp-nav]")
+{
+  const auto counts = InteriorNavCounts();
+  REQUIRE(counts.size() > 500);
+  // 0x25 = NavMeshGenCellDUPLICATE001: 505 NAVM de ferramenta (vértices
+  // 0xCCCCCCCC sem uso); ninguém anda nela. Interior de verdade: Dragonsreach
+  // (0x165A3, vários andares).
+  REQUIRE(counts.count(0x165A3));
+  std::vector<std::pair<int, uint32_t>> byCount;
+  for (const auto& [c, n] : counts)
+    byCount.push_back({ n, c });
+  std::sort(byCount.rbegin(), byCount.rend());
+  std::cout << "[srp-nav] interior cells with navmesh: " << byCount.size()
+            << ", most:";
+  for (size_t i = 0; i < 6 && i < byCount.size(); ++i)
+    std::cout << " " << std::hex << byCount[i].second << std::dec << "="
+              << byCount[i].first;
+  std::cout << std::endl;
+  SrpNavMesh nav(&GetEspmLoader().GetBrowser());
+  const uint32_t cell = 0x165A3;
+  const int most = counts.at(cell);
+  const auto bounds = nav.CellBounds(cell, 0, 0);
+  REQUIRE(bounds);
+  REQUIRE(nav.IsCellLoaded(cell, 0, 0));
+  const auto [mn, mx] = *bounds;
+  auto st = nav.GetStats();
+  std::cout << "[srp-nav] interior " << std::hex << cell << std::dec << ": "
+            << most << " navmesh records, " << st.loadedMeshes << " loaded, "
+            << st.triangles << " tris, " << st.doorTriangles
+            << " door tris, box " << mn[0] << "," << mn[1] << "," << mn[2]
+            << " .. " << mx[0] << "," << mx[1] << "," << mx[2] << std::endl;
+  REQUIRE(st.loadedMeshes >= 1);
+  REQUIRE(st.badMeshes == 0);
+
+  // pontos espalhados na caixa, levados para a navmesh mais perto
+  std::vector<V3> pts;
+  for (int i = 0; i <= 6; ++i)
+    for (int j = 0; j <= 6; ++j) {
+      const V3 q{ mn[0] + (mx[0] - mn[0]) * i / 6.f,
+                  mn[1] + (mx[1] - mn[1]) * j / 6.f, (mn[2] + mx[2]) / 2.f };
+      if (auto p = nav.Nearest(cell, q, 1500.f))
+        pts.push_back(*p);
+    }
+  REQUIRE(pts.size() >= 10);
+  // altura no ponto (a mesma célula, por formId)
+  for (const auto& p : pts)
+    REQUIRE(nav.NavZ(cell, p[0], p[1], p[2], 2.f));
+
+  int complete = 0, tried = 0, longest = 0;
+  for (size_t i = 0; i < pts.size(); ++i) {
+    const auto& a = pts[i];
+    const auto& b = pts[pts.size() - 1 - i];
+    if (std::hypot(a[0] - b[0], a[1] - b[1]) < 500)
+      continue;
+    ++tried;
+    const auto r = nav.FindPath(cell, a, b, 20000);
+    REQUIRE(r.found);
+    REQUIRE(r.points.size() >= 2);
+    if (r.complete) {
+      ++complete;
+      longest = std::max(longest, int(std::hypot(a[0] - b[0], a[1] - b[1])));
+    }
+    for (const auto& p : r.points)
+      REQUIRE(nav.NavZ(cell, p[0], p[1], p[2], 2.f));
+  }
+  std::cout << "[srp-nav] interior paths: " << complete << "/" << tried
+            << " complete, longest " << longest << " u" << std::endl;
+  REQUIRE(tried >= 5);
+  REQUIRE(complete >= 1);
+  REQUIRE(longest > 1000);
+
+  // várias casas/cavernas: todas carregam sem malha ruim e acham caminho
+  SrpNavMesh nav2(&GetEspmLoader().GetBrowser());
+  int cellsOk = 0, cellsTried = 0, withDoors = 0;
+  size_t k = 0;
+  for (const auto& [c, n] : counts) {
+    if (k++ % 40 != 0)
+      continue;
+    ++cellsTried;
+    const auto b = nav2.CellBounds(c, 0, 0);
+    if (!b)
+      continue;
+    if (!nav2.DoorsInCell(c, 0, 0).empty())
+      ++withDoors;
+    const V3 c0{ (b->first[0] + b->second[0]) / 2,
+                 (b->first[1] + b->second[1]) / 2, b->first[2] };
+    auto p = nav2.Nearest(c, c0, 4000.f);
+    if (!p)
+      continue;
+    const auto r =
+      nav2.FindPath(c, *p, { b->second[0], b->second[1], (*p)[2] }, 5000);
+    if (r.found && r.points.size() >= 2)
+      ++cellsOk;
+  }
+  st = nav2.GetStats();
+  std::cout << "[srp-nav] interiors sampled: " << cellsOk << "/" << cellsTried
+            << " ok, " << withDoors << " with doors, bad " << st.badMeshes
+            << std::endl;
+  REQUIRE(st.badMeshes == 0);
+  REQUIRE(cellsOk * 10 >= cellsTried * 8);
+}
+
+TEST_CASE("SrpNavMesh: closed door blocks its triangles", "[srp-nav]")
+{
+  SrpNavMesh nav(nullptr);
+  // grade 10x10; a coluna 5 inteira é "porta" (ref 0xD00)
+  std::vector<SrpNavMesh::RawDoor> doors;
+  for (int j = 0; j < 10; ++j)
+    for (int h = 0; h < 2; ++h)
+      doors.push_back({ uint16_t(2 * (j * 10 + 5) + h), 0xD00 });
+  BuildGrid(
+    nav, 0x3c, 0x100, 10, 100.f, 0.f, 0.f, [](int, int) { return false; }, 0,
+    doors);
+  REQUIRE(nav.GetStats().doorTriangles == 20);
+  auto r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.complete);
+  REQUIRE(nav.SetDoorClosed(0xD00, true) == 20);
+  REQUIRE(nav.GetStats().blockedTriangles == 20);
+  REQUIRE(nav.GetStats().closedDoors == 1);
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.found);
+  REQUIRE(!r.complete);
+  for (const auto& p : r.points)
+    REQUIRE(p[0] <= 500.f + 1e-3f); // para antes da porta
+  REQUIRE(nav.SetDoorClosed(0xD00, false) == 20);
+  REQUIRE(nav.GetStats().blockedTriangles == 0);
+  REQUIRE(nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000).complete);
+
+  // porta fechada antes de a malha carregar também vale
+  REQUIRE(nav.SetDoorClosed(0xD01, true) == 0);
+  std::vector<SrpNavMesh::RawDoor> doors2;
+  for (auto d : doors) {
+    d.doorRef = 0xD01;
+    doors2.push_back(d);
+  }
+  BuildGrid(
+    nav, 0x777, 0x101, 10, 100.f, 0.f, 0.f, [](int, int) { return false; }, 0,
+    doors2);
+  REQUIRE(
+    !nav.FindPath(0x777, { 50, 450, 0 }, { 950, 450, 0 }, 5000).complete);
+}
+
+TEST_CASE("SrpNavMesh: block box removes triangles from paths", "[srp-nav]")
+{
+  SrpNavMesh nav(nullptr);
+  BuildGrid(nav, 0x3c, 0x100, 10, 100.f, 0.f, 0.f,
+            [](int, int) { return false; });
+  auto r = nav.FindPath(0x3c, { 50, 450, 30 }, { 950, 450, 30 }, 5000);
+  REQUIRE(r.complete);
+  REQUIRE(r.points.size() == 2); // reta
+  // "casa" nas colunas 4-5, linhas 0-7 (como a parede do primeiro teste)
+  const uint32_t id = nav.Block(0x3c, { 400, -50, 0 }, { 600, 800, 300 });
+  REQUIRE(id > 0);
+  REQUIRE(nav.GetStats().blocks == 1);
+  REQUIRE(nav.GetStats().blockedTriangles == 32);
+  r = nav.FindPath(0x3c, { 50, 450, 30 }, { 950, 450, 30 }, 5000);
+  REQUIRE(r.complete);
+  bool overTop = false;
+  for (const auto& p : r.points)
+    if (p[1] >= 800.f - 1e-3f)
+      overTop = true;
+  REQUIRE(overTop); // deu a volta por cima
+  for (size_t i = 0; i + 1 < r.points.size(); ++i) {
+    // nenhum trecho atravessa a caixa
+    for (int s = 0; s <= 20; ++s) {
+      const float x =
+        r.points[i][0] + (r.points[i + 1][0] - r.points[i][0]) * s / 20.f;
+      const float y =
+        r.points[i][1] + (r.points[i + 1][1] - r.points[i][1]) * s / 20.f;
+      REQUIRE(!InRect(x, y, 400, 0, 600, 800));
+    }
+  }
+  // destino dentro da caixa: vai até o mais perto, sem entrar
+  r = nav.FindPath(0x3c, { 50, 450, 30 }, { 500, 450, 30 }, 5000);
+  REQUIRE(r.goalBlocked);
+  REQUIRE(!r.complete);
+  REQUIRE(r.points.back()[0] <= 400.f + 1e-3f);
+
+  // outra caixa sobreposta: tirar uma não libera a outra
+  const uint32_t id2 = nav.Block(0x3c, { 400, 300, 0 }, { 600, 600, 300 });
+  REQUIRE(nav.Unblock(id));
+  REQUIRE(!nav.Unblock(id));
+  REQUIRE(nav.GetStats().blockedTriangles == 12);
+  REQUIRE(nav.Unblock(id2));
+  REQUIRE(nav.GetStats().blockedTriangles == 0);
+  r = nav.FindPath(0x3c, { 50, 450, 30 }, { 950, 450, 30 }, 5000);
+  REQUIRE(r.points.size() == 2);
+
+  // caixa em outro andar (z longe) não bloqueia
+  nav.Block(0x3c, { 400, -50, 2000 }, { 600, 800, 2300 });
+  REQUIRE(nav.GetStats().blockedTriangles == 0);
+
+  // bloqueio antes da carga (navmesh real): vale quando a célula carrega
+  SrpNavMesh real(&GetEspmLoader().GetBrowser());
+  const float x = 3 * 4096.f + 2048.f, y = -4 * 4096.f + 2048.f;
+  real.Block(0x3c, { x - 600, y - 600, -1e5f }, { x + 600, y + 600, 1e5f });
+  REQUIRE(real.GetStats().blockedTriangles == 0); // nada carregado ainda
+  real.NavZ(0x3c, x, y, 0.f, 1e6f);
+  REQUIRE(real.GetStats().blockedTriangles > 0);
+}
+
+TEST_CASE("SrpNavMesh: cost budget bucket", "[srp-nav]")
+{
+  SrpNavMesh nav(nullptr);
+  BuildGrid(nav, 0x3c, 0x100, 10, 100.f, 0.f, 0.f,
+            [](int i, int j) { return (i == 4 || i == 5) && j <= 7; });
+  nav.SetNowForTest(0);
+  SrpNavBudgetConfig c;
+  c.expandPerSec = 20;
+  c.msPerSec = 1000;
+  c.burstSec = 1;
+  c.enforce = false;
+  nav.SetBudget(c);
+  // sem enforce: só conta
+  auto r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.complete);
+  REQUIRE(!r.budgetLimited);
+  auto b = nav.GetBudget();
+  REQUIRE(b.usedExpandTotal == r.expanded);
+  REQUIRE(b.leftExpand == Catch::Approx(20.0 - r.expanded));
+
+  // com enforce: o balde corta o limite e depois nega
+  c.enforce = true;
+  nav.SetNowForTest(10000); // enche
+  nav.SetBudget(c);
+  REQUIRE(nav.GetBudget().leftExpand == Catch::Approx(20.0));
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.budgetLimited);
+  REQUIRE(r.found);
+  REQUIRE(!r.complete);
+  REQUIRE(r.expanded == 20);
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.budgetLimited);
+  REQUIRE(!r.found); // balde vazio
+  REQUIRE(nav.GetBudget().deniedPaths == 1);
+  nav.SetNowForTest(10500); // meio segundo: +10
+  REQUIRE(nav.GetBudget().leftExpand == Catch::Approx(10.0));
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.budgetLimited);
+  REQUIRE(r.expanded == 10);
+  // limite pedido menor que o balde: não corta
+  nav.SetNowForTest(20000);
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 10);
+  REQUIRE(!r.budgetLimited);
+  REQUIRE(r.expanded == 10);
+  b = nav.GetBudget();
+  REQUIRE(b.limitedPaths == 2);
+  REQUIRE(b.leftExpand == Catch::Approx(10.0));
 }
