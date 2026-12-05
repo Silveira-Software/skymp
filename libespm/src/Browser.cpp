@@ -53,6 +53,8 @@ struct Browser::Impl
   std::vector<const RecordHeader*> cells;
   std::vector<const RecordHeader*> actors;
   std::vector<const RecordHeader*> gameSettings;
+  // SRP 05/12: registros NAVM crus (navmesh do servidor, SrpNavMesh).
+  std::vector<const RecordHeader*> navMeshRecords;
 
   GroupStack grStack;
   std::vector<std::unique_ptr<GroupStack>> grStackCopies;
@@ -145,9 +147,12 @@ const std::vector<const RecordHeader*>& Browser::GetRecordsByType(
   }
   if (!std::strcmp(type, "NPC_")) return pImpl->actors;
   if (!std::strcmp(type, "GMST")) return pImpl->gameSettings;
-  throw std::runtime_error("GetRecordsByType currently supports only REFR, "
-                           "COBJ, KYWD, LCTN, FACT, QUST, WRLD, CELL, NPC_ and GMST "
-                           "records");
+  if (!std::strcmp(type, "NAVM"))
+    return pImpl->navMeshRecords;
+  throw std::runtime_error(
+    "GetRecordsByType currently supports only REFR, "
+    "COBJ, KYWD, LCTN, FACT, QUST, WRLD, CELL, NPC_, GMST and NAVM "
+    "records");
 }
 
 const std::vector<const RecordHeader*>& Browser::GetRecordsAtPos(
@@ -273,6 +278,8 @@ bool Browser::ReadAny(const GroupStack* parentGrStack)
     }
     if (t == "NPC_") pImpl->actors.push_back(recHeader);
     if (t == "GMST") pImpl->gameSettings.push_back(recHeader);
+    if (t == "NAVM")
+      pImpl->navMeshRecords.push_back(recHeader);
 
     if (utils::Is<espm::KYWD>(t)) {
       pImpl->keywords.push_back(recHeader);

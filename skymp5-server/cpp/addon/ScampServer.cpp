@@ -127,24 +127,37 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
                      &ScampServer::GetNeighborsByPosition),
       InstanceMethod("getAllForms", &ScampServer::GetAllForms),
       InstanceMethod("getLoadedActors", &ScampServer::GetLoadedActors),
-      InstanceMethod("inspectSrpNpcAdmission", &ScampServer::InspectSrpNpcAdmission),
+      InstanceMethod("inspectSrpNpcAdmission",
+                     &ScampServer::InspectSrpNpcAdmission),
       InstanceMethod("srpServerDrive", &ScampServer::SrpServerDriveNapi),
       InstanceMethod("srpServerMove", &ScampServer::SrpServerMoveNapi),
       InstanceMethod("srpServerAnim", &ScampServer::SrpServerAnimNapi),
+      InstanceMethod("srpNavZ", &ScampServer::SrpNavZNapi),
+      InstanceMethod("srpNavPath", &ScampServer::SrpNavPathNapi),
+      InstanceMethod("srpNavStats", &ScampServer::SrpNavStatsNapi),
       InstanceMethod("getDescFromId", &ScampServer::GetDescFromId),
       InstanceMethod("getIdFromDesc", &ScampServer::GetIdFromDesc),
       InstanceMethod("castSrpSpell", &ScampServer::CastSrpSpell),
       InstanceMethod("inspectSrpSpell", &ScampServer::InspectSrpSpell),
       InstanceMethod("inspectSrpCast", &ScampServer::InspectSrpCast),
-      InstanceMethod("adoptSrpOriginalActor", &ScampServer::AdoptSrpOriginalActor),
-      InstanceMethod("inspectSrpOriginalActor", &ScampServer::InspectSrpOriginalActor),
-      InstanceMethod("captureSrpOriginalEncounter", &ScampServer::CaptureSrpOriginalEncounter),
-      InstanceMethod("applySrpOriginalStats", &ScampServer::ApplySrpOriginalStats),
-      InstanceMethod("beginSrpOriginalImpact", &ScampServer::BeginSrpOriginalImpact),
-      InstanceMethod("applySrpOriginalImpact", &ScampServer::ApplySrpOriginalImpact),
-      InstanceMethod("cancelSrpOriginalImpact", &ScampServer::CancelSrpOriginalImpact),
-      InstanceMethod("inspectSrpOriginalImpact", &ScampServer::InspectSrpOriginalImpact),
-      InstanceMethod("runChangeFormTransaction", &ScampServer::RunChangeFormTransaction),
+      InstanceMethod("adoptSrpOriginalActor",
+                     &ScampServer::AdoptSrpOriginalActor),
+      InstanceMethod("inspectSrpOriginalActor",
+                     &ScampServer::InspectSrpOriginalActor),
+      InstanceMethod("captureSrpOriginalEncounter",
+                     &ScampServer::CaptureSrpOriginalEncounter),
+      InstanceMethod("applySrpOriginalStats",
+                     &ScampServer::ApplySrpOriginalStats),
+      InstanceMethod("beginSrpOriginalImpact",
+                     &ScampServer::BeginSrpOriginalImpact),
+      InstanceMethod("applySrpOriginalImpact",
+                     &ScampServer::ApplySrpOriginalImpact),
+      InstanceMethod("cancelSrpOriginalImpact",
+                     &ScampServer::CancelSrpOriginalImpact),
+      InstanceMethod("inspectSrpOriginalImpact",
+                     &ScampServer::InspectSrpOriginalImpact),
+      InstanceMethod("runChangeFormTransaction",
+                     &ScampServer::RunChangeFormTransaction),
       InstanceMethod("getChangeFormGeneration",
                      &ScampServer::GetChangeFormGeneration),
       InstanceMethod("isChangeFormSaved", &ScampServer::IsChangeFormSaved),
@@ -1342,6 +1355,142 @@ Napi::Value ScampServer::SrpServerAnimNapi(const Napi::CallbackInfo& info)
     if (name.empty() || name.size() > 64)
       throw std::runtime_error("srpServerAnim: bad animEventName");
     return Napi::Number::New(info.Env(), ::SrpServerAnim(*partOne, id, name));
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// SRP 05/12: navmesh do Skyrim no servidor (IA do servidor, fase 1).
+// mp.srpNavZ(world, x, y, zHint, maxDz?) -> número | null
+// mp.srpNavPath(world, from, to, maxExpand?) -> {points, complete, goalOnMesh,
+//   expanded} | null (início fora de qualquer navmesh)
+// mp.srpNavStats(warm?) -> números (warm = monta o índice agora)
+// world: formId ou "3c:Skyrim.esm" (o arquivo sem diferenciar maiúsculas).
+namespace {
+constexpr uint32_t kSrpNavMaxTriangles = 800000;
+}
+
+SrpNavMesh& ScampServer::GetSrpNav()
+{
+  if (!srpNav) {
+    if (!partOne->HasEspm())
+      throw std::runtime_error("srpNav: espm not loaded");
+    srpNav = std::make_unique<SrpNavMesh>(&partOne->GetEspm().GetBrowser(),
+                                          kSrpNavMaxTriangles);
+  }
+  return *srpNav;
+}
+
+uint32_t ScampServer::SrpNavWorldId(const Napi::Value& v)
+{
+  if (v.IsNumber())
+    return v.As<Napi::Number>().Uint32Value();
+  if (!v.IsString())
+    throw std::runtime_error("srpNav: world must be a formId or a desc");
+  const std::string s = v.As<Napi::String>().Utf8Value();
+  const auto colon = s.find(':');
+  if (colon == std::string::npos || colon == 0)
+    throw std::runtime_error("srpNav: bad world desc");
+  const uint32_t shortId =
+    static_cast<uint32_t>(std::stoul(s.substr(0, colon), nullptr, 16));
+  auto lower = [](std::string x) {
+    for (auto& ch : x)
+      ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return x;
+  };
+  const std::string file = lower(s.substr(colon + 1));
+  const auto files = partOne->GetEspm().GetFileNames();
+  for (const auto& f : files)
+    if (lower(f) == file)
+      return FormDesc(shortId, f).ToFormId(files);
+  throw std::runtime_error("srpNav: world file not loaded");
+}
+
+Napi::Value ScampServer::SrpNavZNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const uint32_t world = SrpNavWorldId(info[0]);
+    const float x = NapiHelper::ExtractFloat(info[1], "x");
+    const float y = NapiHelper::ExtractFloat(info[2], "y");
+    const float zHint = NapiHelper::ExtractFloat(info[3], "zHint");
+    float maxDz = 512.f;
+    if (info.Length() > 4 && info[4].IsNumber())
+      maxDz = std::clamp(info[4].As<Napi::Number>().FloatValue(), 1.f, 1e6f);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(zHint))
+      throw std::runtime_error("srpNavZ: x/y/zHint must be finite");
+    const auto r = GetSrpNav().NavZ(world, x, y, zHint, maxDz);
+    if (!r)
+      return info.Env().Null();
+    return Napi::Number::New(info.Env(), r->z);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpNavPathNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const uint32_t world = SrpNavWorldId(info[0]);
+    const auto f = NapiHelper::ExtractNiPoint3(info[1], "from");
+    const auto t = NapiHelper::ExtractNiPoint3(info[2], "to");
+    uint32_t maxExpand = 3000;
+    if (info.Length() > 3 && info[3].IsNumber())
+      maxExpand = std::clamp<uint32_t>(
+        info[3].As<Napi::Number>().Uint32Value(), 1u, 20000u);
+    const std::array<float, 3> from{ f[0], f[1], f[2] },
+      to{ t[0], t[1], t[2] };
+    for (int i = 0; i < 3; ++i)
+      if (!std::isfinite(from[i]) || !std::isfinite(to[i]))
+        throw std::runtime_error("srpNavPath: from/to must be finite");
+    const auto r = GetSrpNav().FindPath(world, from, to, maxExpand);
+    if (!r.found)
+      return info.Env().Null();
+    auto out = Napi::Object::New(info.Env());
+    auto pts = Napi::Array::New(info.Env(), r.points.size());
+    for (size_t i = 0; i < r.points.size(); ++i) {
+      auto p = Napi::Array::New(info.Env(), 3);
+      for (uint32_t k = 0; k < 3; ++k)
+        p[k] = Napi::Number::New(info.Env(), r.points[i][k]);
+      pts[static_cast<uint32_t>(i)] = p;
+    }
+    out.Set("points", pts);
+    out.Set("complete", Napi::Boolean::New(info.Env(), r.complete));
+    out.Set("goalOnMesh", Napi::Boolean::New(info.Env(), r.goalOnMesh));
+    out.Set("expanded", Napi::Number::New(info.Env(), r.expanded));
+    return out;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+Napi::Value ScampServer::SrpNavStatsNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    auto& nav = GetSrpNav();
+    if (info.Length() > 0 && info[0].ToBoolean().Value())
+      nav.EnsureIndex();
+    const auto s = nav.GetStats();
+    auto o = Napi::Object::New(info.Env());
+    auto n = [&](const char* k, double v) {
+      o.Set(k, Napi::Number::New(info.Env(), v));
+    };
+    o.Set("indexed", Napi::Boolean::New(info.Env(), s.indexed));
+    n("indexedMeshes", s.indexedMeshes);
+    n("indexedCells", s.indexedCells);
+    n("indexMs", s.indexMs);
+    n("loadedCells", s.loadedCells);
+    n("loadedMeshes", s.loadedMeshes);
+    n("triangles", s.triangles);
+    n("vertices", s.vertices);
+    n("bytes", static_cast<double>(s.bytes));
+    n("loadMs", s.loadMs);
+    n("budgetHits", s.budgetHits);
+    n("badMeshes", s.badMeshes);
+    n("maxTriangles", s.maxTriangles);
+    n("zCalls", static_cast<double>(s.zCalls));
+    n("pathCalls", static_cast<double>(s.pathCalls));
+    n("pathExpanded", static_cast<double>(s.pathExpanded));
+    return o;
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
