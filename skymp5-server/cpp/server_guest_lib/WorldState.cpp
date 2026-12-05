@@ -946,6 +946,11 @@ bool WorldState::IsSrpNpcHandoffEligible(const MpObjectReference& remote) const
   }
   if (id < 0xff000000)
     return true; // Leased original (lists E1b/E2): no gamemode owner.
+  // S4 server humans (bandits/guards placed by placeActorAtV16) carry the
+  // srpHumanoV1 object instead of a spawn source; the gamemode still decides
+  // when they spawn and despawn, only the network host moves.
+  if (f.contains("srpHumanoV1") && f.at("srpHumanoV1").is_object())
+    return true;
   if (!f.contains("srpSpawnSource") || !f.at("srpSpawnSource").is_string())
     return false;
   const auto source = f.at("srpSpawnSource").get<std::string>();

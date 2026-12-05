@@ -24,7 +24,8 @@ void Configure(WorldState& w, bool handoff, bool withKey = true)
 }
 
 MpChangeForm Image(WorldState& w, const char* mountOwner = nullptr,
-                   const char* source = R"("FAUNA")")
+                   const char* source = R"("FAUNA")",
+                   const char* humano = nullptr)
 {
   MpChangeForm a;
   a.recType=MpChangeForm::ACHR; a.profileId=-1;
@@ -34,6 +35,7 @@ MpChangeForm Image(WorldState& w, const char* mountOwner = nullptr,
   if (source) a.dynamicFields.SetValueDump("srpSpawnSource",source);
   a.dynamicFields.SetValueDump("srpMobInstanceId",R"("s3-handoff")");
   if (mountOwner) a.dynamicFields.SetValueDump("srpMountOwner",mountOwner);
+  if (humano) a.dynamicFields.SetValueDump("srpHumanoV1",humano);
   return a;
 }
 
@@ -160,6 +162,25 @@ TEST_CASE("S3 a mount with an owner and unknown sources keep the old rule", "[sr
     DoMessage(p,0,{{"t",MsgType::Host},{"remoteId",npcId}});
     DoDisconnect(p,0); w.TickSrpNpcLiveUnload();
     REQUIRE_FALSE(w.hosters.count(npcId));
+    DoDisconnect(p,1);
+  }
+}
+
+TEST_CASE("S3 S4 server humans (srpHumanoV1 object, no source) are handed over too", "[srp-s3][espm]")
+{
+  for (int variant = 0; variant < 2; ++variant) {
+    // 0: srpHumanoV1 object -> handoff; 1: srpHumanoV1 not an object -> old rule.
+    auto& p=GetPartOne(); auto& w=p.worldState; Configure(w,true);
+    w.LoadChangeForm(Image(w,nullptr,nullptr,
+      variant==0 ? R"({"k":"camp1|ref","eq":[]})" : R"("camp1|ref")"),
+      p.CreateFormCallbacks());
+    Player(p,0,kA,8192); Player(p,1,kB,8300);
+    Subscribe(p,{kA,kB});
+    REQUIRE(w.IsSrpNpcHandoffEligible(w.GetFormAt<MpActor>(npcId))==(variant==0));
+    DoMessage(p,0,{{"t",MsgType::Host},{"remoteId",npcId}});
+    DoDisconnect(p,0); w.TickSrpNpcLiveUnload();
+    if (variant == 0) REQUIRE(w.hosters.at(npcId)==kB);
+    else REQUIRE_FALSE(w.hosters.count(npcId));
     DoDisconnect(p,1);
   }
 }
