@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -25,7 +26,8 @@ using RawTri = SrpNavMesh::RawTri;
 void BuildGrid(SrpNavMesh& nav, uint32_t world, uint32_t formId, int n,
                float step, float z, float x0,
                const std::function<bool(int, int)>& blocked, int16_t gx = 0,
-               const std::vector<SrpNavMesh::RawDoor>& doors = {})
+               const std::vector<SrpNavMesh::RawDoor>& doors = {},
+               const std::function<bool(int, int)>& water = nullptr)
 {
   std::vector<V3> verts;
   for (int j = 0; j <= n; ++j)
@@ -47,6 +49,10 @@ void BuildGrid(SrpNavMesh& nav, uint32_t world, uint32_t formId, int n,
       if (cw) {
         std::swap(a.v[1], a.v[2]);
         std::swap(b.v[1], b.v[2]);
+      }
+      if (water && water(i, j)) {
+        a.flags |= 0x200;
+        b.flags |= 0x200;
       }
       tris.push_back(a);
       tris.push_back(b);
@@ -666,4 +672,216 @@ TEST_CASE("SrpNavMesh: cost budget bucket", "[srp-nav]")
   b = nav.GetBudget();
   REQUIRE(b.limitedPaths == 2);
   REQUIRE(b.leftExpand == Catch::Approx(10.0));
+}
+
+namespace {
+long RssKiB()
+{
+  long pages = 0, rss = 0;
+  if (FILE* f = std::fopen("/proc/self/statm", "r")) {
+    if (std::fscanf(f, "%ld %ld", &pages, &rss) != 2)
+      rss = 0;
+    std::fclose(f);
+  }
+  return rss * 4;
+}
+
+struct WalkResult
+{
+  uint32_t peakTri = 0;
+  uint64_t peakBytes = 0;
+  double maxStepMs = 0, totalMs = 0;
+  int hits = 0;
+  long rssDeltaKiB = 0;
+  SrpNavStats st;
+};
+
+// Um jogador anda por TODO o Tamriel em zigue-zague, célula por célula: cada
+// pergunta carrega a célula nova, e a descarga tira as velhas.
+WalkResult WalkTamriel(SrpNavMesh& nav, bool anchorFollows)
+{
+  WalkResult r;
+  const long rss0 = RssKiB();
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int cy = -50; cy <= 55; ++cy)
+    for (int i = 0; i <= 120; ++i) {
+      const int cx = (cy % 2) ? 60 - i : -60 + i;
+      const float x = cx * 4096.f + 2048.f, y = cy * 4096.f + 2048.f;
+      if (anchorFollows)
+        nav.SetAnchors({ { 0x3c, x, y } });
+      const auto s0 = std::chrono::steady_clock::now();
+      if (nav.NavZ(0x3c, x, y, 0.f, 1e6f))
+        ++r.hits;
+      const double stepMs = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - s0)
+                              .count();
+      r.maxStepMs = std::max(r.maxStepMs, stepMs);
+      const auto st = nav.GetStats();
+      r.peakTri = std::max(r.peakTri, st.triangles);
+      r.peakBytes = std::max(r.peakBytes, st.bytes);
+    }
+  r.totalMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - t0)
+                .count();
+  r.rssDeltaKiB = RssKiB() - rss0;
+  r.st = nav.GetStats();
+  return r;
+}
+
+void Print(const char* name, const WalkResult& r)
+{
+  std::cout << "[srp-nav-carga] " << name << ": hits " << r.hits << ", peak "
+            << r.peakTri << " tris / " << (r.peakBytes >> 20) << " MiB, now "
+            << r.st.triangles << " tris / " << r.st.loadedCells
+            << " cells, loads " << r.st.loadedCellsTotal << " unloads "
+            << r.st.unloadedCells << " in " << r.st.unloadPasses
+            << " passes (" << r.st.unloadMs << " ms), refused "
+            << r.st.budgetHits << ", worst step " << r.maxStepMs
+            << " ms, total " << r.totalMs << " ms, RSS +"
+            << (r.rssDeltaKiB >> 10) << " MiB" << std::endl;
+}
+}
+
+TEST_CASE("SrpNavMesh: walking all of Tamriel stays under the default cap",
+          "[srp-nav]")
+{
+  // teto padrão (800 mil triângulos / 64 MiB), âncora seguindo o jogador
+  SrpNavMesh nav(&GetEspmLoader().GetBrowser());
+  nav.EnsureIndex();
+  const auto r = WalkTamriel(nav, true);
+  Print("default cap, 1 player", r);
+  REQUIRE(r.hits > 3000);
+  REQUIRE(r.st.unloadedCells > 1000);
+  REQUIRE(r.peakTri <= SrpNavLimits().maxTriangles + 20000);
+  REQUIRE(r.peakBytes <= SrpNavLimits().maxBytes + (2u << 20));
+  REQUIRE(r.st.budgetHits == 0);
+  REQUIRE(r.st.badMeshes == 0);
+}
+
+TEST_CASE("SrpNavMesh: many server animals spread over Tamriel (measure)",
+          "[.][srp-nav-carga]")
+{
+  // Mede quanto as âncoras (bichos do servidor) seguram, espalhadas pelo mapa.
+  SrpNavMesh probe(&GetEspmLoader().GetBrowser(), 4000000);
+  std::vector<std::array<float, 2>> ground;
+  for (int cy = -50; cy <= 55; ++cy)
+    for (int cx = -60; cx <= 60; ++cx) {
+      const float x = cx * 4096.f + 2048.f, y = cy * 4096.f + 2048.f;
+      if (probe.NavZ(0x3c, x, y, 0.f, 1e6f))
+        ground.push_back({ x, y });
+    }
+  std::cout << "[srp-nav-carga] cells with ground: " << ground.size()
+            << std::endl;
+  {
+    SrpNavMesh full(&GetEspmLoader().GetBrowser());
+    SrpNavLimits l;
+    l.maxTriangles = 3000000;
+    l.maxBytes = 512ull << 20;
+    full.SetLimits(l);
+    full.EnsureIndex();
+    Print("cap 3M (all of Tamriel)", WalkTamriel(full, false));
+  }
+  for (int keep : { 2, 1 })
+    for (size_t n : { size_t(50), size_t(100), size_t(200), size_t(400) }) {
+      SrpNavMesh nav(&GetEspmLoader().GetBrowser());
+      SrpNavLimits l;
+      l.keepRadiusCells = keep;
+      nav.SetLimits(l);
+      std::vector<SrpNavAnchor> anchors;
+      for (size_t i = 0; i < n; ++i) {
+        const auto& g = ground[(i * 7919) % ground.size()];
+        anchors.push_back({ 0x3c, g[0], g[1] });
+      }
+      nav.SetAnchors(anchors);
+      const auto t0 = std::chrono::steady_clock::now();
+      int ok = 0;
+      for (int round = 0; round < 3; ++round)
+        for (const auto& a : anchors)
+          for (int d = -1; d <= 1; ++d)
+            if (nav.NavZ(0x3c, a.x + d * 4096.f, a.y, 0.f, 1e6f))
+              ++ok;
+      const double ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+      const auto st = nav.GetStats();
+      std::cout << "[srp-nav-carga] " << n << " animals, keep " << keep
+                << ": " << st.triangles << " tris / " << (st.bytes >> 20)
+                << " MiB, protected " << st.protectedCells << " cells, refused "
+                << st.budgetHits << ", answered " << ok << ", " << ms << " ms"
+                << std::endl;
+    }
+}
+
+TEST_CASE("SrpNavMesh: avoidWater keeps paths off the water bottom",
+          "[srp-nav]")
+{
+  // faixa de água (0x200) na coluna 4, linhas 0-8; ponte seca na linha 9
+  SrpNavMesh nav(nullptr);
+  BuildGrid(
+    nav, 0x3c, 0x100, 10, 100.f, 0.f, 0.f, [](int, int) { return false; }, 0,
+    {}, [](int i, int j) { return i == 4 && j <= 8; });
+  const auto dry = nav.NavZ(0x3c, 50, 450, 0);
+  const auto wet = nav.NavZ(0x3c, 450, 450, 0);
+  REQUIRE(dry);
+  REQUIRE(wet);
+  REQUIRE_FALSE(dry->water);
+  REQUIRE(wet->water);
+  REQUIRE((wet->flags & 0x200) != 0);
+
+  // sem avoidWater: atravessa a faixa (custo 3x ainda compensa)
+  auto r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000);
+  REQUIRE(r.complete);
+  REQUIRE(r.points.size() == 2);
+  // com avoidWater: dá a volta pela ponte, nenhum trecho passa na água
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000, true);
+  REQUIRE(r.complete);
+  bool bridge = false;
+  for (const auto& p : r.points)
+    if (p[1] >= 900.f - 1e-3f)
+      bridge = true;
+  REQUIRE(bridge);
+  for (size_t i = 0; i + 1 < r.points.size(); ++i)
+    for (int s = 1; s < 20; ++s) {
+      const float x =
+        r.points[i][0] + (r.points[i + 1][0] - r.points[i][0]) * s / 20.f;
+      const float y =
+        r.points[i][1] + (r.points[i + 1][1] - r.points[i][1]) * s / 20.f;
+      REQUIRE(!InRect(x, y, 400, 0, 500, 900));
+    }
+  // destino na água: vai até a margem, sem entrar
+  r = nav.FindPath(0x3c, { 50, 450, 0 }, { 450, 450, 0 }, 5000, true);
+  REQUIRE(r.goalWater);
+  REQUIRE(!r.complete);
+  REQUIRE(r.points.back()[0] <= 400.f + 1e-3f);
+  // começou na água: a regra não vale, ele sai
+  r = nav.FindPath(0x3c, { 450, 450, 0 }, { 950, 450, 0 }, 5000, true);
+  REQUIRE(r.complete);
+  // sem ponte nenhuma: com avoidWater não chega, sem ela chega
+  SrpNavMesh lake(nullptr);
+  BuildGrid(
+    lake, 0x3c, 0x100, 10, 100.f, 0.f, 0.f, [](int, int) { return false; },
+    0, {}, [](int i, int) { return i == 4; });
+  REQUIRE(lake.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000).complete);
+  REQUIRE_FALSE(
+    lake.FindPath(0x3c, { 50, 450, 0 }, { 950, 450, 0 }, 5000, true)
+      .complete);
+
+  // água de verdade: fundo do mar perto de Solitude (células -21..-19,
+  // 20..22), como o coelho da 2A
+  SrpNavMesh real(&GetEspmLoader().GetBrowser());
+  int water = 0, ground = 0;
+  for (int cx = -21; cx <= -19; ++cx)
+    for (int cy = 20; cy <= 22; ++cy)
+      for (int s = 0; s < 64; ++s) {
+        const float x = cx * 4096.f + 256.f + 512.f * (s % 8);
+        const float y = cy * 4096.f + 256.f + 512.f * (s / 8);
+        if (auto z = real.NavZ(0x3c, x, y, -14400.f, 1e6f)) {
+          ++ground;
+          if (z->water)
+            ++water;
+        }
+      }
+  std::cout << "[srp-nav] Solitude sea: " << water << " water / " << ground
+            << " points" << std::endl;
+  REQUIRE(water > 0);
 }

@@ -75,6 +75,8 @@ public:
   Napi::Value SrpNavPathNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavStatsNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavConfigNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNoClientHostNapi(const Napi::CallbackInfo& info);
+  Napi::Value SrpNavInfoNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavBlockNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavUnblockNapi(const Napi::CallbackInfo& info);
   Napi::Value SrpNavDoorNapi(const Napi::CallbackInfo& info);

@@ -8,6 +8,7 @@
 #include "MpObjectReference.h"
 #include "SaveGenerationTracker.h"
 #include "SrpNpcAdmission.h"
+#include "SrpServerAi.h" // kSrpServerHoster
 #include "HostStopMessage.h"
 #include "HostStartMessage.h"
 #include "ChangeValuesMessage.h"
@@ -76,6 +77,15 @@ struct WorldState::Impl
   // SRP 05/12 S3: optional host handoff (false = old release-to-0 rule).
   bool hostHandoff = false;
   uint64_t hostHandoffs = 0, hostHandoffNoSuccessor = 0;
+  // SRP 05/12: srpNoClientHostV1 (0 off, 1 animal, 2 all; npcs false = old).
+  int noHostCreatures = 0;
+  bool noHostNpcs = false;
+  mutable uint64_t noHostRefused = 0;
+  // refused by TRYHOST and not server-driven yet (pruned by Inspect)
+  mutable std::set<uint32_t> noHostWaiting;
+  uint64_t noHostRevoked = 0, noHostConfigs = 0;
+  // race form id -> bit 0: ActorTypeAnimal, bit 1: no ActorTypeNPC
+  mutable std::unordered_map<uint32_t, uint8_t> noHostRaceBits;
   // SRP 30/11: srpExteriorOriginalsV1 (absent = disabled, behaviour unchanged).
   bool exteriorOriginalsEnabled = false, npcDeathToListeners = false;
   std::set<uint32_t> exteriorOriginalIds;
@@ -875,6 +885,9 @@ bool WorldState::SrpNpcHasInterest(
 bool WorldState::CanSrpNpcHost(const MpObjectReference& remote,
                                 const MpActor& host) const
 {
+  // SRP 05/12: the no-PC-host lock comes before every other rule.
+  if (IsSrpNoClientHost(remote))
+    return false;
   if (!pImpl->liveUnloadEnabled || !remote.AsActor() ||
       !pImpl->npcAdmission.HasLease(remote.GetFormId()))
     return true; // Non-NPC systems and the legacy protocol are unchanged.
@@ -914,10 +927,162 @@ void WorldState::ReleaseSrpNpcHost(uint32_t id)
   }
   auto* ref = remote->second->AsObjectReference();
   if (ref) {
-    ref->UpdateHoster(0);
+    // SRP 05/12: a locked actor stays "hosted by the server" for everyone.
+    ref->UpdateHoster(IsSrpNoClientHost(*ref) ? kSrpServerHoster : 0);
     if (ref->GetIdx() < lastMovUpdateByIdx.size())
       lastMovUpdateByIdx[ref->GetIdx()].reset();
   }
+}
+
+bool WorldState::IsSrpNoClientHost(const MpObjectReference& remote) const
+{
+  if (pImpl->noHostCreatures == 0 && !pImpl->noHostNpcs)
+    return false;
+  const auto* actor = remote.AsActor();
+  if (!actor || actor->GetUserId() != Networking::InvalidUserId ||
+      actor->IsCreatedAsPlayer() || !HasEspm())
+    return false;
+  const auto& f = actor->GetDynamicFields().GetAsJson();
+  if (f.contains("srpHostExempt") && f.at("srpHostExempt").is_boolean() &&
+      f.at("srpHostExempt").get<bool>())
+    return false;
+  if (f.contains("srpSpawnSource") && f.at("srpSpawnSource").is_string() &&
+      f.at("srpSpawnSource").get<std::string>() == "MOUNT")
+    return false;
+  if (f.contains("srpMountOwner")) {
+    const auto& owner = f.at("srpMountOwner");
+    const bool none = owner.is_null() ||
+      (owner.is_number() && owner.get<double>() == 0) ||
+      (owner.is_string() && owner.get<std::string>().empty()) ||
+      (owner.is_boolean() && !owner.get<bool>());
+    if (!none)
+      return false; // mount: the rider's protocol keeps its host
+  }
+  uint32_t race = 0;
+  try {
+    race = actor->GetRaceId();
+  } catch (...) {
+    return false; // unknown race: old rules, never guessed
+  }
+  if (!race)
+    return false;
+  uint8_t bits = 0;
+  const auto cached = pImpl->noHostRaceBits.find(race);
+  if (cached != pImpl->noHostRaceBits.end()) {
+    bits = cached->second;
+  } else {
+    auto* self = const_cast<WorldState*>(this);
+    const auto rec = self->GetEspm().GetBrowser().LookupById(race).rec;
+    if (!rec || rec->GetType() != "RACE")
+      return false;
+    if (self->HasKeyword(race, "ActorTypeAnimal"))
+      bits |= 1;
+    if (!self->HasKeyword(race, "ActorTypeNPC"))
+      bits |= 2;
+    pImpl->noHostRaceBits.emplace(race, bits);
+  }
+  if (bits & 2) // creature
+    return pImpl->noHostCreatures == 2 ||
+      (pImpl->noHostCreatures == 1 && (bits & 1));
+  return pImpl->noHostNpcs;
+}
+
+void WorldState::NoteSrpNoClientHostRefused(uint32_t formId) const
+{
+  ++pImpl->noHostRefused;
+  if (!srpServerDriven.count(formId) && pImpl->noHostWaiting.size() < 4096)
+    pImpl->noHostWaiting.insert(formId);
+}
+
+void WorldState::ConfigureSrpNoClientHost(const nlohmann::json& config)
+{
+  if (!config.is_object() || config.size() != 3 ||
+      config.value("schemaVersion", 0) != 1 || !config.contains("creatures") ||
+      !config.at("creatures").is_string() || !config.contains("npcs") ||
+      !config.at("npcs").is_boolean())
+    throw std::runtime_error("SRP_NO_CLIENT_HOST_CONFIG_INVALID");
+  const auto c = config.at("creatures").get<std::string>();
+  if (c != "off" && c != "animal" && c != "all")
+    throw std::runtime_error("SRP_NO_CLIENT_HOST_CONFIG_INVALID");
+  std::set<uint32_t> before;
+  for (const auto& [id, form] : forms)
+    if (form && form->AsObjectReference() &&
+        IsSrpNoClientHost(*form->AsObjectReference()))
+      before.insert(id);
+  pImpl->noHostCreatures = c == "all" ? 2 : c == "animal" ? 1 : 0;
+  pImpl->noHostNpcs = config.at("npcs").get<bool>();
+  ++pImpl->noHostConfigs;
+  // Revoke the PC host of every actor now locked.
+  std::vector<std::pair<uint32_t, uint32_t>> revoke;
+  for (const auto& [id, owner] : hosters) {
+    const auto f = forms.find(id);
+    if (f != forms.end() && f->second && f->second->AsObjectReference() &&
+        IsSrpNoClientHost(*f->second->AsObjectReference()))
+      revoke.push_back({ id, owner });
+  }
+  for (const auto& [id, owner] : revoke) {
+    hosters.erase(id);
+    ++pImpl->noHostRevoked;
+    const auto o = forms.find(owner);
+    auto* ownerActor =
+      o != forms.end() && o->second ? o->second->AsActor() : nullptr;
+    if (ownerActor && ownerActor->GetUserId() != Networking::InvalidUserId) {
+      HostStopMessage stop;
+      stop.target = id < 0xff000000 ? uint64_t(id) + 0x100000000 : id;
+      ownerActor->SendToUser(stop, true);
+    }
+    if (logger)
+      logger->info("Hoster changed from {0:x} to 0 npc {1:x} trava", owner,
+                   id);
+  }
+  // Tell the clients: locked = hosted by the server; no longer locked and
+  // without a host = free again (old rules).
+  for (const auto& [id, form] : forms) {
+    auto* ref = form ? form->AsObjectReference() : nullptr;
+    if (!ref || !ref->AsActor() || srpServerDriven.count(id) ||
+        hosters.count(id))
+      continue;
+    if (IsSrpNoClientHost(*ref))
+      ref->UpdateHoster(kSrpServerHoster);
+    else if (before.count(id))
+      ref->UpdateHoster(0);
+  }
+}
+
+nlohmann::json WorldState::InspectSrpNoClientHost() const
+{
+  uint64_t hostedNow = 0;
+  for (const auto& [id, owner] : hosters) {
+    const auto f = forms.find(id);
+    if (f != forms.end() && f->second && f->second->AsObjectReference() &&
+        IsSrpNoClientHost(*f->second->AsObjectReference()))
+      ++hostedNow;
+  }
+  auto waiting = nlohmann::json::array();
+  for (auto it = pImpl->noHostWaiting.begin();
+       it != pImpl->noHostWaiting.end();) {
+    const auto f = forms.find(*it);
+    const bool keep = f != forms.end() && f->second &&
+      f->second->AsObjectReference() && !srpServerDriven.count(*it) &&
+      IsSrpNoClientHost(*f->second->AsObjectReference());
+    if (!keep) {
+      it = pImpl->noHostWaiting.erase(it);
+      continue;
+    }
+    if (waiting.size() < 256)
+      waiting.push_back(*it);
+    ++it;
+  }
+  static const char* const names[] = { "off", "animal", "all" };
+  return { { "creatures", names[pImpl->noHostCreatures] },
+           { "npcs", pImpl->noHostNpcs },
+           { "refused", pImpl->noHostRefused },
+           { "revoked", pImpl->noHostRevoked },
+           { "configs", pImpl->noHostConfigs },
+           { "racesCached", pImpl->noHostRaceBits.size() },
+           { "lockedWithPcHost", hostedNow },
+           { "waiting", waiting },
+           { "waitingCount", pImpl->noHostWaiting.size() } };
 }
 
 bool WorldState::SrpNpcHostHandoffEnabled() const noexcept

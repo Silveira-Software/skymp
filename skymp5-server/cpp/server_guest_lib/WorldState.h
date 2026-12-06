@@ -139,6 +139,23 @@ public:
   // AI). Mounts (srpMountOwner), server-driven actors and NPCs outside the
   // FAUNA/HUNTING_NATIVE/WORLD/original sources keep the old behaviour.
   bool SrpNpcHostHandoffEnabled() const noexcept;
+  // SRP 05/12: srpNoClientHostV1, the lock "nothing on the player's PC".
+  // A covered actor never gets a PC host: TRYHOST, the S3 handoff and
+  // movement from a PC are refused, and every client sees it as hosted by
+  // the server (it only moves when the gamemode drives it).
+  // {schemaVersion:1, creatures, npcs}, two separate keys:
+  //   creatures: "off" | "animal" (race with ActorTypeAnimal, without
+  //     ActorTypeNPC) | "all" (every race without ActorTypeNPC);
+  //   npcs: true = every race with ActorTypeNPC (humans, elves...).
+  // Never covered: players, mounts (srpMountOwner set or srpSpawnSource
+  // "MOUNT") and actors with the dynamic field srpHostExempt=true.
+  // Absent = old rules. May be changed live: PC hosts of covered actors are
+  // revoked at once. Inspect lists "waiting": locked actors a PC asked to
+  // host that the server does not drive yet (the gamemode adopts them).
+  void ConfigureSrpNoClientHost(const nlohmann::json& config);
+  nlohmann::json InspectSrpNoClientHost() const;
+  bool IsSrpNoClientHost(const MpObjectReference& remote) const;
+  void NoteSrpNoClientHostRefused(uint32_t formId) const;
   bool IsSrpNpcHandoffEligible(const MpObjectReference& remote) const;
   bool IsSrpNpcHosterValid(uint32_t npcId) const;
   MpActor* PickSrpNpcSuccessor(const MpObjectReference& remote,

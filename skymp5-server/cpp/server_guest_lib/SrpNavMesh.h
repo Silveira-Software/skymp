@@ -21,6 +21,8 @@ struct SrpNavZResult
 {
   float z = 0;
   uint32_t tri = 0;
+  uint16_t flags = 0; // flags NVNM do triângulo (0x200 = água)
+  bool water = false;
 };
 
 struct SrpNavPathResult
@@ -34,6 +36,7 @@ struct SrpNavPathResult
   uint32_t expanded = 0;      // triângulos abertos pelo A*
   bool budgetLimited = false; // o orçamento (enforce) cortou o limite
   bool goalBlocked = false;   // o destino cai num triângulo bloqueado
+  bool goalWater = false;     // avoidWater e o destino cai na água
 };
 
 struct SrpNavLimits
@@ -141,10 +144,14 @@ public:
                                               const std::array<float, 3>& p,
                                               float radius);
 
+  // avoidWater: triângulo de água (0x200, o fundo do rio/lago) vira
+  // intransitável. Se o início já está na água, a regra não vale nesse
+  // pedido (o caminho sai da água pelo custo 3x de sempre).
   SrpNavPathResult FindPath(uint32_t worldOrCell,
                             const std::array<float, 3>& from,
                             const std::array<float, 3>& to,
-                            uint32_t maxExpand = 3000);
+                            uint32_t maxExpand = 3000,
+                            bool avoidWater = false);
 
   SrpNavStats GetStats() const;
 

@@ -136,6 +136,8 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("srpNavPath", &ScampServer::SrpNavPathNapi),
       InstanceMethod("srpNavStats", &ScampServer::SrpNavStatsNapi),
       InstanceMethod("srpNavConfig", &ScampServer::SrpNavConfigNapi),
+      InstanceMethod("srpNoClientHost", &ScampServer::SrpNoClientHostNapi),
+      InstanceMethod("srpNavInfo", &ScampServer::SrpNavInfoNapi),
       InstanceMethod("srpNavBlock", &ScampServer::SrpNavBlockNapi),
       InstanceMethod("srpNavUnblock", &ScampServer::SrpNavUnblockNapi),
       InstanceMethod("srpNavDoor", &ScampServer::SrpNavDoorNapi),
@@ -442,6 +444,8 @@ ScampServer::ScampServer(const Napi::CallbackInfo& info)
       partOne->worldState.ConfigureSrpNpcAdmission(serverSettings.at("srpNpcAdmissionV1"));
     if (serverSettings.contains("srpNpcLiveUnloadV1"))
       partOne->worldState.ConfigureSrpNpcLiveUnload(serverSettings.at("srpNpcLiveUnloadV1"));
+    if (serverSettings.contains("srpNoClientHostV1"))
+      partOne->worldState.ConfigureSrpNoClientHost(serverSettings.at("srpNoClientHostV1"));
     if (serverSettings.contains("srpExteriorOriginalsV1"))
       partOne->worldState.ConfigureSrpExteriorOriginals(serverSettings.at("srpExteriorOriginalsV1"));
     if (serverSettings.contains("srpCombatBalanceV1"))
@@ -1482,7 +1486,13 @@ Napi::Value ScampServer::SrpNavPathNapi(const Napi::CallbackInfo& info)
     for (int i = 0; i < 3; ++i)
       if (!std::isfinite(from[i]) || !std::isfinite(to[i]))
         throw std::runtime_error("srpNavPath: from/to must be finite");
-    const auto r = GetSrpNav().FindPath(world, from, to, maxExpand);
+    bool avoidWater = false;
+    if (info.Length() > 4 && info[4].IsObject()) {
+      const auto opt = info[4].As<Napi::Object>().Get("avoidWater");
+      avoidWater = opt.IsBoolean() && opt.As<Napi::Boolean>().Value();
+    }
+    const auto r =
+      GetSrpNav().FindPath(world, from, to, maxExpand, avoidWater);
     if (!r.found && !r.budgetLimited)
       return info.Env().Null();
     auto out = Napi::Object::New(info.Env());
@@ -1499,6 +1509,7 @@ Napi::Value ScampServer::SrpNavPathNapi(const Napi::CallbackInfo& info)
     out.Set("expanded", Napi::Number::New(info.Env(), r.expanded));
     out.Set("budgetLimited", Napi::Boolean::New(info.Env(), r.budgetLimited));
     out.Set("goalBlocked", Napi::Boolean::New(info.Env(), r.goalBlocked));
+    out.Set("goalWater", Napi::Boolean::New(info.Env(), r.goalWater));
     return out;
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
@@ -1545,6 +1556,67 @@ Napi::Value ScampServer::SrpNavStatsNapi(const Napi::CallbackInfo& info)
     n("closedDoors", s.closedDoors);
     n("doorTriangles", s.doorTriangles);
     return o;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// SRP 05/12: mp.srpNavInfo(world, x, y, zHint, maxDz?) -> {z, water, flags,
+// tri} ou null. Igual ao srpNavZ, mais as flags do triângulo.
+Napi::Value ScampServer::SrpNavInfoNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const uint32_t world = SrpNavWorldId(info[0]);
+    const float x = NapiHelper::ExtractFloat(info[1], "x");
+    const float y = NapiHelper::ExtractFloat(info[2], "y");
+    const float zHint = NapiHelper::ExtractFloat(info[3], "zHint");
+    float maxDz = 512.f;
+    if (info.Length() > 4 && info[4].IsNumber())
+      maxDz = std::clamp(info[4].As<Napi::Number>().FloatValue(), 1.f, 1e6f);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(zHint))
+      throw std::runtime_error("srpNavInfo: x/y/zHint must be finite");
+    const auto r = GetSrpNav().NavZ(world, x, y, zHint, maxDz);
+    if (!r)
+      return info.Env().Null();
+    auto out = Napi::Object::New(info.Env());
+    out.Set("z", Napi::Number::New(info.Env(), r->z));
+    out.Set("water", Napi::Boolean::New(info.Env(), r->water));
+    out.Set("flags", Napi::Number::New(info.Env(), r->flags));
+    out.Set("tri", Napi::Number::New(info.Env(), r->tri));
+    return out;
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// SRP 05/12: trava "nada no PC do jogador".
+// mp.srpNoClientHost({creatures: "off"|"animal"|"all", npcs: bool}?) ->
+// {creatures, npcs, refused, revoked, configs, racesCached, lockedWithPcHost,
+//  waiting: [ids que um PC pediu e o servidor ainda não guia], waitingCount}
+Napi::Value ScampServer::SrpNoClientHostNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    auto& ws = partOne->worldState;
+    if (info.Length() > 0 && info[0].IsObject()) {
+      const auto o = info[0].As<Napi::Object>();
+      const auto cur = ws.InspectSrpNoClientHost();
+      nlohmann::json c = { { "schemaVersion", 1 },
+                           { "creatures", cur.at("creatures") },
+                           { "npcs", cur.at("npcs") } };
+      if (o.Has("creatures")) {
+        if (!o.Get("creatures").IsString())
+          throw std::runtime_error("SRP_NO_CLIENT_HOST_CONFIG_INVALID");
+        c["creatures"] = o.Get("creatures").As<Napi::String>().Utf8Value();
+      }
+      if (o.Has("npcs")) {
+        if (!o.Get("npcs").IsBoolean())
+          throw std::runtime_error("SRP_NO_CLIENT_HOST_CONFIG_INVALID");
+        c["npcs"] = o.Get("npcs").As<Napi::Boolean>().Value();
+      }
+      ws.ConfigureSrpNoClientHost(c);
+    }
+    return NapiHelper::ParseJson(info.Env(),
+                                 ws.InspectSrpNoClientHost().dump());
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }

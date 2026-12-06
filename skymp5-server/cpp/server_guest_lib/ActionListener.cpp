@@ -721,6 +721,13 @@ void ActionListener::OnHostAttempt(const RawMessageData& rawMsgData,
     return;
   }
   auto& remote = *remoteRef;
+  // SRP 05/12: no-PC-host lock. The requester stops running its own AI
+  // (isHostedByOther=true) and stops asking.
+  if (partOne.worldState.IsSrpNoClientHost(remote)) {
+    partOne.worldState.NoteSrpNoClientHostRefused(remoteId);
+    remote.SendHostedByOtherTo(*me, true);
+    return;
+  }
   if (!partOne.worldState.CanSrpNpcHost(remote, *me))
     return;
 
