@@ -885,3 +885,52 @@ TEST_CASE("SrpNavMesh: avoidWater keeps paths off the water bottom",
             << " points" << std::endl;
   REQUIRE(water > 0);
 }
+
+TEST_CASE("SrpNavMesh: other worlds and an interior by cell id (measure)",
+          "[.][srp-nav-mundos]")
+{
+  SrpNavMesh nav(&GetEspmLoader().GetBrowser(), 4000000);
+  nav.EnsureIndex();
+  struct W { uint32_t id; const char* name; };
+  const W worlds[] = { { 0x1ee62, "Blackreach" },
+                       { 0x2ee41, "Sovngarde" },
+                       { 0x02001408, "SoulCairn (Dawnguard)" },
+                       { 0x04000800, "Solstheim (Dragonborn)" },
+                       { 0x0401c0b2, "Apocrypha (Dragonborn)" } };
+  for (const auto& w : worlds) {
+    std::vector<std::array<float, 3>> hits;
+    for (int cx = -64; cx <= 64; ++cx)
+      for (int cy = -64; cy <= 64; ++cy)
+        if (auto z = nav.NavZ(w.id, cx * 4096.f + 2048.f, cy * 4096.f + 2048.f,
+                              0.f, 1e6f))
+          hits.push_back({ cx * 4096.f + 2048.f, cy * 4096.f + 2048.f, z->z });
+    int complete = 0, tried = 0;
+    for (size_t i = 0; i + 1 < hits.size() && tried < 20; i += 7) {
+      const auto& a = hits[i];
+      const auto& b = hits[i + 1];
+      if (std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) > 9000)
+        continue;
+      ++tried;
+      if (nav.FindPath(w.id, a, b, 8000).complete)
+        ++complete;
+    }
+    std::cout << "[srp-nav-mundos] " << w.name << " " << std::hex << w.id
+              << std::dec << ": " << hits.size() << " cells with ground, paths "
+              << complete << "/" << tried << std::endl;
+  }
+  for (uint32_t cell : { 0x3e908u, 0x165a3u }) {
+    const auto box = nav.CellBounds(cell, 0, 0);
+    int hits = 0;
+    if (box)
+      for (int i = 0; i < 20; ++i)
+        for (int j = 0; j < 20; ++j) {
+          const float x = box->first[0] + (box->second[0] - box->first[0]) * (i + 0.5f) / 20.f;
+          const float y = box->first[1] + (box->second[1] - box->first[1]) * (j + 0.5f) / 20.f;
+          if (nav.NavZ(cell, x, y, box->first[2], 1e6f))
+            ++hits;
+        }
+    std::cout << "[srp-nav-mundos] interior " << std::hex << cell << std::dec
+              << ": " << (box ? "navmesh" : "SEM navmesh") << ", " << hits
+              << "/400 points" << std::endl;
+  }
+}
