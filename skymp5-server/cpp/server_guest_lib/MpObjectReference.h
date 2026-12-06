@@ -142,6 +142,8 @@ public:
   // SRP 05/12 S3: same messages as UpdateHoster, only to listeners with a
   // connected user (an offline listener would be rerouted to the new host).
   void UpdateHosterConnectedOnly(uint32_t newHosterId);
+  // SRP 05/12: isHostedByOther to one listener only (no-PC-host refusal).
+  void SendHostedByOtherTo(MpActor& listener, bool hosted);
   void SetPropertyValueDump(const std::string& propertyName,
                             const std::string& valueDump,
                             bool isVisibleByOwner, bool isVisibleByNeighbor);

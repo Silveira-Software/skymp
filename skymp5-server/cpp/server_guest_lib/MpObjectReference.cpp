@@ -784,6 +784,15 @@ void MpObjectReference::UpdateHoster(uint32_t newHosterId)
   }
 }
 
+void MpObjectReference::SendHostedByOtherTo(MpActor& listener, bool hosted)
+{
+  if (listener.GetUserId() == Networking::InvalidUserId)
+    return;
+  listener.SendToUser(
+    CreatePropertyMessage_(this, "isHostedByOther", hosted ? "true" : "false"),
+    true);
+}
+
 void MpObjectReference::UpdateHosterConnectedOnly(uint32_t newHosterId)
 {
   auto hostedMsg = CreatePropertyMessage_(this, "isHostedByOther", "true");

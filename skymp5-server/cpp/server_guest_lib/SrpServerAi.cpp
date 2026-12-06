@@ -67,7 +67,10 @@ bool SrpServerDrive(PartOne& partOne, uint32_t formId, bool on)
   if (!on) {
     if (ws.srpServerDriven.erase(formId)) {
       AnimCounters().erase(formId);
-      actor->UpdateHoster(0); // os clientes voltam a poder hospedar
+      // os clientes voltam a poder hospedar (ator coberto pela trava
+      // continua "hospedado pelo servidor")
+      actor->UpdateHoster(ws.IsSrpNoClientHost(*actor) ? kSrpServerHoster
+                                                       : 0);
     }
     return true;
   }

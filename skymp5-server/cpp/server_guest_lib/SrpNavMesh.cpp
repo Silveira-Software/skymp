@@ -818,7 +818,7 @@ struct SrpNavMesh::Impl
   }
 
   SrpNavPathResult FindPath(uint32_t world, const V3& from, const V3& to,
-                            uint32_t maxExpand)
+                            uint32_t maxExpand, bool avoidWater)
   {
     ++st.pathCalls;
     SrpNavPathResult res;
@@ -837,6 +837,8 @@ struct SrpNavMesh::Impl
       return res;
     }
     res.found = true;
+    if (avoidWater && (T(stri).flags & kFlagWater))
+      avoidWater = false; // já está na água: deixa sair pelo caminho normal
 
     V3 gp = to;
     uint32_t gtri = kNoTri;
@@ -850,6 +852,11 @@ struct SrpNavMesh::Impl
     }
     if (gtri != kNoTri && T(gtri).blk && gtri != stri) {
       res.goalBlocked = true; // dentro de casa/objeto: vai até o mais perto
+      gtri = kNoTri;
+    }
+    if (avoidWater && gtri != kNoTri && (T(gtri).flags & kFlagWater) &&
+        gtri != stri) {
+      res.goalWater = true; // destino na água: vai até a margem mais perto
       gtri = kNoTri;
     }
 
@@ -909,6 +916,8 @@ struct SrpNavMesh::Impl
         const Tri& nt = T(uint32_t(nb));
         if (nt.blk)
           continue; // objeto do SRP ou porta fechada
+        if (avoidWater && (nt.flags & kFlagWater))
+          continue; // fundo de rio/lago
         const V3& a = Vt(cur, k);
         const V3& b = Vt(cur, (k + 1) % 3);
         const V3 mid{ (a[0] + b[0]) / 2, (a[1] + b[1]) / 2,
@@ -1058,6 +1067,10 @@ std::optional<SrpNavZResult> SrpNavMesh::NavZ(uint32_t worldOrCell, float x,
   pImpl->Begin();
   pImpl->EnsureAround(worldOrCell, x, y, 1);
   auto r = pImpl->Locate(worldOrCell, x, y, zHint, maxDz);
+  if (r) {
+    r->flags = pImpl->T(r->tri).flags;
+    r->water = (r->flags & kFlagWater) != 0;
+  }
   pImpl->Spend(MsSince(t0), 0);
   return r;
 }
@@ -1078,7 +1091,7 @@ std::optional<std::array<float, 3>> SrpNavMesh::Nearest(
 SrpNavPathResult SrpNavMesh::FindPath(uint32_t worldOrCell,
                                       const std::array<float, 3>& from,
                                       const std::array<float, 3>& to,
-                                      uint32_t maxExpand)
+                                      uint32_t maxExpand, bool avoidWater)
 {
   const auto t0 = std::chrono::steady_clock::now();
   auto& im = *pImpl;
@@ -1098,7 +1111,7 @@ SrpNavPathResult SrpNavMesh::FindPath(uint32_t worldOrCell,
     }
   }
   im.Begin();
-  auto r = im.FindPath(worldOrCell, from, to, maxExpand);
+  auto r = im.FindPath(worldOrCell, from, to, maxExpand, avoidWater);
   r.budgetLimited = limited;
   im.Spend(MsSince(t0), r.expanded);
   return r;

@@ -889,7 +889,8 @@ void PartOne::Init()
         (hosterIterator != worldState.hosters.end() &&
          hosterIterator->second != 0 &&
          hosterIterator->second != listener->GetFormId()) ||
-        worldState.srpServerDriven.count(emitter->GetFormId())) {
+        worldState.srpServerDriven.count(emitter->GetFormId()) ||
+        worldState.IsSrpNoClientHost(*emitter)) {
       message.props.isHostedByOther = true;
     }
 
