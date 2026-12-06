@@ -6,6 +6,7 @@
 #include "SrpCollisionLoader.h"
 #include "SrpOriginalImpact.h"
 #include "SrpServerAi.h"
+#include "SrpCreatureHit.h"
 
 #include "AtomicActorSpawnV16.h"
 #include "Bot.h"
@@ -137,6 +138,7 @@ Napi::Object ScampServer::Init(Napi::Env env, Napi::Object exports)
       InstanceMethod("srpNavStats", &ScampServer::SrpNavStatsNapi),
       InstanceMethod("srpNavConfig", &ScampServer::SrpNavConfigNapi),
       InstanceMethod("srpNoClientHost", &ScampServer::SrpNoClientHostNapi),
+      InstanceMethod("srpCreatureHit", &ScampServer::SrpCreatureHitNapi),
       InstanceMethod("srpNavInfo", &ScampServer::SrpNavInfoNapi),
       InstanceMethod("srpNavBlock", &ScampServer::SrpNavBlockNapi),
       InstanceMethod("srpNavUnblock", &ScampServer::SrpNavUnblockNapi),
@@ -1617,6 +1619,35 @@ Napi::Value ScampServer::SrpNoClientHostNapi(const Napi::CallbackInfo& info)
     }
     return NapiHelper::ParseJson(info.Env(),
                                  ws.InspectSrpNoClientHost().dump());
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(info.Env(), e.what());
+  }
+}
+
+// SRP 06/12: golpe da IA do servidor pela regra do combate.
+// mp.srpCreatureHit(agressor, alvo, {power?: bool, fraction?: 0..1}) ->
+//   {applied, mode: "rule"|"fraction"|"skip:<motivo>", damage, maxHealth,
+//    before, after}. fraction = a fracao fixa de antes (sem a regra ou
+//   agressor fora da tabela). O agressor fica como autor do golpe.
+Napi::Value ScampServer::SrpCreatureHitNapi(const Napi::CallbackInfo& info)
+{
+  try {
+    const auto aggressor = NapiHelper::ExtractUInt32(info[0], "aggressor");
+    const auto target = NapiHelper::ExtractUInt32(info[1], "target");
+    bool power = false;
+    float fraction = 0.f;
+    if (info.Length() > 2 && info[2].IsObject()) {
+      const auto o = info[2].As<Napi::Object>();
+      power = o.Get("power").ToBoolean().Value();
+      if (o.Get("fraction").IsNumber())
+        fraction = o.Get("fraction").As<Napi::Number>().FloatValue();
+    }
+    const auto r =
+      ::SrpCreatureHit(*partOne, aggressor, target, power, fraction);
+    nlohmann::json j = { { "applied", r.applied },   { "mode", r.mode },
+                         { "damage", r.damage },     { "maxHealth", r.maxHealth },
+                         { "before", r.before },     { "after", r.after } };
+    return NapiHelper::ParseJson(info.Env(), j.dump());
   } catch (const std::exception& e) {
     throw Napi::Error::New(info.Env(), e.what());
   }
